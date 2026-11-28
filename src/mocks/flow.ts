@@ -1,0 +1,974 @@
+// Outing flow + scripted agent (DEMO_SCRIPTED mode, spec 8.6).
+// Money only moves in functions the UI calls after a tap on ConfirmSheet (spec 8.3 rule 1):
+// confirmBooking, contributeToFund, payExpenseFromFund, sendPaymentRequests (refunds), payRequest.
+import type {
+  AgentCard, Availability, ChatMsg, CardAction, Expense, ItineraryItem, Outing, OutingStatus, PaySource,
+  PlaceVote, TimeSlot, UserId, VND, BookingOption,
+} from '@/domain/types';
+import { formatVND } from '@/domain/format';
+import { estPerPerson, expenseCategoryOf } from '@/domain/budget';
+import { computeSplit, FUND_ID, type SplitResult } from '@/domain/split';
+import { guessExpenseCategory, parseAmount, parseExpenseMessage } from '@/domain/parse';
+import { addMinutes, daysBetween, formatDate, formatRange, nowISO, PART_LABEL, sleep, uid } from '@/lib/util';
+import { t } from '@/i18n/vi';
+import { nameOf, patchOuting, pushChat, removeChat, updateChat, useKeo, type KeoState } from '@/store/keo';
+import { NEW_KEO_PLACES } from './seed';
+import { contributionsOf } from './fundCore';
+import { catalog, momoCanBook } from './catalog';
+import { bookingService, groupFundService, notificationService, transferService } from './services';
+import { AgentResponse, type AgentAction, type AgentRequest } from '@/server/agent/schemas';
+
+/** [ASSUMPTION] spec K04: organiser can lock once ≥ 60% of members voted. */
+export const LOCK_QUORUM = 0.6;
+const REMIND_WINDOW_MS = 12 * 3600_000; // spec 8.2: 1 reminder per person per 12h
+
+const get = () => useKeo.getState();
+const ORDER: OutingStatus[] = ['draft', 'inviting', 'voting', 'planned', 'booked', 'funding', 'ongoing', 'settling', 'done'];
+export const atLeast = (o: Outing, st: OutingStatus) => o.status !== 'cancelled' && ORDER.indexOf(o.status) >= ORDER.indexOf(st);
+const href = (oid: string, p = '') => `/keo/${oid}${p ? `/${p}` : ''}`;
+
+// ---------------- votes ----------------
+
+export const slotKey = (s: TimeSlot) => `${s.date}|${s.part}`;
+export const slotLabel = (s: TimeSlot) => `${PART_LABEL[s.part]} ${formatDate(s.date)}`;
+
+export function votersOf(av: Availability[], votes: PlaceVote[], oid: string): UserId[] {
+  const set = new Set<UserId>();
+  for (const a of av) if (a.outingId === oid && a.slots.length) set.add(a.userId);
+  for (const v of votes) if (v.outingId === oid) set.add(v.userId);
+  return [...set];
+}
+
+export function tallyOf(av: Availability[], votes: PlaceVote[], oid: string) {
+  const slots = new Map<string, number>();
+  const places = new Map<string, number>();
+  for (const a of av) if (a.outingId === oid) for (const sl of a.slots) slots.set(slotKey(sl), (slots.get(slotKey(sl)) ?? 0) + 1);
+  for (const v of votes) if (v.outingId === oid) places.set(v.placeId, (places.get(v.placeId) ?? 0) + 1);
+  return { slots, places };
+}
+
+export function bestChoice(o: Outing, s: KeoState = get()): { slot: TimeSlot; placeId: string } | null {
+  const { slots, places } = tallyOf(s.availability, s.votes, o.id);
+  let slot: TimeSlot | undefined;
+  let slotN = -1;
+  for (const date of daysBetween(o.dateRange.from, o.dateRange.to)) {
+    for (const part of ['sang', 'chieu', 'toi'] as const) {
+      const n = slots.get(`${date}|${part}`) ?? 0;
+      if (n > slotN) { slotN = n; slot = { date, part }; }
+    }
+  }
+  const opts = s.pollPlaces[o.id] ?? [];
+  let placeId = opts[0];
+  let placeN = -1;
+  for (const pid of opts) {
+    const n = places.get(pid) ?? 0;
+    const cheaper = (s.places[pid]?.estCostPerPerson ?? 0) < (s.places[placeId]?.estCostPerPerson ?? Infinity);
+    if (n > placeN || (n === placeN && cheaper)) { placeN = n; placeId = pid; }
+  }
+  return slot && placeId ? { slot, placeId } : null;
+}
+
+// ---------------- chat helpers ----------------
+
+function card(kind: AgentCard['kind'], title: string, body: string, extra: Partial<AgentCard> = {}): AgentCard {
+  return { kind, title, body, state: 'default', ...extra };
+}
+
+export async function agentSay(oid: string, text: string, c?: AgentCard, sources?: ChatMsg['sources']) {
+  const id = uid('m');
+  pushChat(oid, { id, role: 'agent', text: '', streaming: true, at: nowISO() });
+  await sleep(450);
+  const parts = text.split(/(\s+)/);
+  let acc = '';
+  for (let i = 0; i < parts.length; i += 4) {
+    acc += parts.slice(i, i + 4).join('');
+    updateChat(oid, id, { text: acc });
+    await sleep(28);
+  }
+  updateChat(oid, id, { text, streaming: false, card: c, ...(sources?.length ? { sources } : {}) });
+}
+
+function systemNote(oid: string, text: string) {
+  pushChat(oid, { id: uid('m'), role: 'system', text, at: nowISO() });
+}
+
+/** Shows "Đang …" while a tool runs (spec K02). */
+async function tool<T>(oid: string, label: string, fn: () => Promise<T>): Promise<T> {
+  const id = uid('m');
+  pushChat(oid, { id, role: 'system', text: label, at: nowISO() });
+  try {
+    return await fn();
+  } finally {
+    removeChat(oid, id);
+  }
+}
+
+function markCards(oid: string, match: (a: CardAction) => boolean) {
+  useKeo.setState((s) => ({
+    chats: {
+      ...s.chats,
+      [oid]: (s.chats[oid] ?? []).map((m) =>
+        m.card && ((m.card.primary && match(m.card.primary.action)) || (m.card.secondary && match(m.card.secondary.action)))
+          ? { ...m, card: { ...m.card, state: 'confirmed' } }
+          : m,
+      ),
+    },
+  }));
+}
+
+const itineraryCard = (o: Outing): AgentCard =>
+  card('itinerary', 'Lịch trình dự kiến', `Dự kiến ${formatVND(estPerPerson(o.itinerary))}/người · Ngân sách ${formatVND(o.budgetPerPerson)}/người`, {
+    primary: { label: 'Xem & đặt', action: { type: 'nav', href: href(o.id, 'plan') } },
+    secondary: { label: 'Rẻ hơn', action: { type: 'say', text: 'Rẻ hơn' } },
+  });
+
+const pollCard = (o: Outing): AgentCard =>
+  card('poll', 'Bình chọn giờ & chỗ', 'Mọi người chọn buổi rảnh và chỗ muốn đi.', {
+    primary: { label: 'Vote ngay', action: { type: 'nav', href: href(o.id, 'vote') } },
+  });
+
+const fundCard = (o: Outing): AgentCard => {
+  const f = o.fundId ? get().funds[o.fundId] : undefined;
+  return card('fund', f ? `Quỹ "${f.name}"` : 'Quỹ nhóm', f ? `Đang có ${formatVND(f.balance)}${f.target ? ` / ${formatVND(f.target)}` : ''}` : 'Góp tiền chung cho chi tiêu trong chuyến', {
+    primary: { label: f ? 'Xem quỹ' : 'Tạo quỹ nhóm', action: { type: 'nav', href: href(o.id, 'fund') } },
+  });
+};
+
+const splitCard = (o: Outing, body: string): AgentCard =>
+  card('split', 'Chia tiền', body, { primary: { label: 'Xem chia tiền', action: { type: 'nav', href: href(o.id, 'split') } } });
+
+const recapCard = (o: Outing): AgentCard => {
+  const total = o.expenses.reduce((a, e) => a + e.amount, 0);
+  return card('recap', 'Tổng kết', `Tổng chi ${formatVND(total)} · ${formatVND(Math.round(total / o.memberIds.length))}/người`, {
+    state: 'confirmed',
+    primary: { label: 'Xem tổng kết', action: { type: 'nav', href: href(o.id, 'recap') } },
+  });
+};
+
+export function quickRepliesFor(o: Outing): string[] {
+  switch (o.status) {
+    case 'draft': return ['Xem phim rồi ăn lẩu, 4 người, 300k/người', 'Cà phê cuối tuần, 5 người, tầm 100k'];
+    case 'inviting': return ['Mở bình chọn'];
+    case 'voting': return ['Ai chưa vote?', 'Chốt kèo'];
+    case 'planned': return ['Rẻ hơn', 'Thêm quán cà phê', 'Đổi ngày'];
+    case 'booked':
+    case 'funding': return ['Quỹ còn bao nhiêu?', 'Rẻ hơn'];
+    case 'ongoing': return ['ăn tối 1tr2, Hà trả', 'cà phê 480k, Khoa trả'];
+    case 'settling': return ['Ai chưa trả?'];
+    case 'done': return ['Xem tổng kết'];
+    default: return [];
+  }
+}
+
+// ---------------- new kèo + scripted agent ----------------
+
+const MEMBER_POOL: UserId[] = ['vy', 'khoa', 'minh', 'lan', 'ha', 'tu'];
+
+export function startNewKeo(memberIds?: UserId[]): string {
+  const s = get();
+  const me = s.currentUserId;
+  const id = uid('keo');
+  const members = Array.from(new Set([me, ...(memberIds ?? ['khoa', 'minh', 'lan'])]));
+  const outing: Outing = {
+    id, title: 'Kèo mới', organiserId: me, memberIds: members, status: 'draft',
+    budgetPerPerson: 300_000, city: 'TP.HCM',
+    dateRange: { from: '2026-12-05', to: '2026-12-06' },
+    preferences: [], itinerary: [], expenses: [], createdAt: nowISO(),
+  };
+  useKeo.setState((st) => ({
+    outings: { ...st.outings, [id]: outing },
+    pollPlaces: { ...st.pollPlaces, [id]: NEW_KEO_PLACES },
+    chats: { ...st.chats, [id]: [{ id: uid('m'), role: 'agent', text: t('agent.greeting', { name: nameOf(me) }), at: nowISO() }] },
+  }));
+  return id;
+}
+
+export function cloneKeo(oid: string): string {
+  const o = get().outings[oid];
+  return startNewKeo(o?.memberIds);
+}
+
+export async function sendUserMessage(oid: string, text: string) {
+  pushChat(oid, { id: uid('m'), role: 'user', text, at: nowISO() });
+  await runAgent(oid, text);
+}
+
+export async function retryAgent(oid: string, errorMsgId: string, text: string) {
+  removeChat(oid, errorMsgId);
+  await runAgent(oid, text);
+}
+
+/** NEXT_PUBLIC_DEMO_SCRIPTED=1 forces the offline script (spec 8.6). Otherwise Gemini answers, script is the fallback. */
+const SCRIPTED_ONLY = process.env.NEXT_PUBLIC_DEMO_SCRIPTED === '1';
+
+async function runAgent(oid: string, text: string) {
+  try {
+    if (!SCRIPTED_ONLY) {
+      if (await llmAgent(oid, text)) return;
+      systemNote(oid, 'Trợ lý AI đang bận, mình trả lời ở chế độ cơ bản');
+    }
+    await scriptedAgent(oid, text);
+  } catch {
+    pushChat(oid, { id: uid('m'), role: 'agent', text: t('error.generic'), error: true, retryText: text, at: nowISO() });
+  }
+}
+
+// ---------------- Gemini agent (server route /api/agent) ----------------
+
+function buildAgentRequest(oid: string, message: string): AgentRequest {
+  const s = get();
+  const o = s.outings[oid];
+  const voters = votersOf(s.availability, s.votes, oid);
+  const paid = contributionsOf(s.fundTxs, o.fundId);
+  const { slots, places } = tallyOf(s.availability, s.votes, oid);
+  const history = (s.chats[oid] ?? [])
+    .filter((m) => (m.role === 'user' || m.role === 'agent') && m.text && !m.error && !m.streaming)
+    .map((m) => ({ role: m.role as 'user' | 'agent', text: m.text.slice(0, 2000) }));
+  if (history.length && history[history.length - 1].role === 'user' && history[history.length - 1].text === message) history.pop();
+  const fund = o.fundId ? s.funds[o.fundId] : undefined;
+  const lockedPlace = o.lockedPlaceId ? s.places[o.lockedPlaceId] : undefined;
+  return {
+    message,
+    me: s.currentUserId,
+    history: history.slice(-12),
+    outing: {
+      id: o.id, title: o.title, status: o.status, organiserId: o.organiserId, budgetPerPerson: o.budgetPerPerson,
+      city: o.city, dateRange: o.dateRange, preferences: o.preferences,
+      locked: o.lockedSlot ? `${slotLabel(o.lockedSlot)} tại ${lockedPlace?.name ?? ''}` : undefined,
+      itinerary: o.itinerary.map((i) => ({ day: i.day, start: i.start, title: i.title, category: i.category, estCostPerPerson: i.estCostPerPerson, bookable: i.bookable, booked: Boolean(i.bookingId) })),
+      expenses: o.expenses.map((e) => ({ label: e.label, amount: e.amount, paidBy: e.paidBy, sharedBy: e.sharedBy })),
+    },
+    members: o.memberIds.map((id) => ({ id, name: nameOf(id), hasMoMo: s.users[id]?.hasMoMo ?? false, voted: voters.includes(id), contributed: paid[id] ?? 0 })),
+    pollPlaces: (s.pollPlaces[oid] ?? []).map((pid) => s.places[pid]).filter(Boolean)
+      .map((p) => ({ id: p.id, name: p.name, category: p.category, estCostPerPerson: p.estCostPerPerson, votes: places.get(p.id) ?? 0 })),
+    slotVotes: [...slots.entries()].map(([k, count]) => {
+      const [date, part] = k.split('|');
+      return { slot: slotLabel({ date, part: part as TimeSlot['part'] }), count };
+    }),
+    fund: fund ? { name: fund.name, balance: fund.balance, target: fund.target } : undefined,
+    requests: s.requests.filter((r) => r.outingId === oid && r.kind === 'debt')
+      .map((r) => ({ from: nameOf(r.from), to: nameOf(r.to), amount: r.amount, status: r.status })),
+  };
+}
+
+/** Returns false when the LLM is unavailable, so the caller can fall back to the script. Throws on bad output. */
+async function llmAgent(oid: string, text: string): Promise<boolean> {
+  const body = buildAgentRequest(oid, text);
+  const thinkingId = uid('m');
+  pushChat(oid, { id: thinkingId, role: 'system', text: 'Trợ lý đang suy nghĩ…', at: nowISO() });
+  let res: Response;
+  try {
+    res = await fetch('/api/agent', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  } catch {
+    removeChat(oid, thinkingId);
+    return false;
+  }
+  removeChat(oid, thinkingId);
+  if (res.status === 503) return false;
+  if (!res.ok) throw new Error(`agent ${res.status}`);
+  const parsed = AgentResponse.safeParse(await res.json());
+  if (!parsed.success) throw new Error('agent output');
+  await applyAgentResponse(oid, parsed.data);
+  return true;
+}
+
+const SCREEN_CARD: Record<'vote' | 'plan' | 'book' | 'split', [AgentCard['kind'], string, string]> = {
+  vote: ['poll', 'Bình chọn giờ & chỗ', 'Vote ngay'],
+  plan: ['itinerary', 'Lịch trình', 'Xem lịch trình'],
+  book: ['booking', 'Đặt chỗ', 'Xem đặt chỗ'],
+  split: ['split', 'Chia tiền', 'Xem chia tiền'],
+};
+
+function cardForScreen(o: Outing, screen: 'vote' | 'plan' | 'book' | 'fund' | 'split' | 'recap'): AgentCard {
+  if (screen === 'fund') return fundCard(o);
+  if (screen === 'recap') return recapCard(o);
+  if (screen === 'plan' && o.itinerary.length) return itineraryCard(o);
+  const [kind, title, label] = SCREEN_CARD[screen];
+  return card(kind, title, o.title, { primary: { label, action: { type: 'nav', href: href(o.id, screen) } } });
+}
+
+function lockCard(o: Outing): AgentCard | undefined {
+  const best = bestChoice(o);
+  if (!best) return undefined;
+  return card('poll', 'Chốt kèo?', `${slotLabel(best.slot)} · ${get().places[best.placeId]?.name ?? ''}`, {
+    state: 'awaiting',
+    primary: { label: t('cta.lockPlan'), action: { type: 'lock' } },
+    secondary: { label: 'Xem phiếu', action: { type: 'nav', href: href(o.id, 'vote') } },
+  });
+}
+
+function applyOutingUpdate(oid: string, a: Extract<AgentAction, { type: 'update_outing' }>) {
+  const o = get().outings[oid];
+  const me = get().currentUserId;
+  const memberIds = a.memberCount ? [me, ...MEMBER_POOL.filter((u) => u !== me)].slice(0, a.memberCount) : o.memberIds;
+  const from = a.dateFrom ?? o.dateRange.from;
+  const to = a.dateTo && a.dateTo >= from ? a.dateTo : a.dateFrom ? from : o.dateRange.to;
+  const datesChanged = from !== o.dateRange.from || to !== o.dateRange.to;
+  patchOuting(oid, {
+    ...(a.title ? { title: a.title } : {}),
+    ...(a.city ? { city: a.city } : {}),
+    ...(a.budgetPerPerson ? { budgetPerPerson: a.budgetPerPerson } : {}),
+    ...(a.preferences ? { preferences: a.preferences } : {}),
+    dateRange: { from, to },
+    memberIds,
+    status: o.status === 'draft' ? 'inviting' : o.status,
+  });
+  if (datesChanged) {
+    // Old availability no longer matches the dates: everyone picks again.
+    useKeo.setState((s) => ({ availability: s.availability.filter((x) => x.outingId !== oid) }));
+    if (o.status === 'voting') systemNote(oid, `Đã đổi ngày sang ${formatRange(from, to)}, mọi người chọn lại giờ rảnh nha`);
+  }
+  if (a.city && a.city !== o.city) systemNote(oid, `Điểm đến: ${a.city}`);
+}
+
+/** Places found on the web become the poll options. Estimates only; they are never bookable. */
+function applyPollPlaces(oid: string, places: Extract<AgentAction, { type: 'set_poll_places' }>['places']) {
+  const created = places.map((p) => ({ id: uid('web'), name: p.name, imageUrl: '', category: p.category, estCostPerPerson: p.estCostPerPerson }));
+  useKeo.setState((s) => ({
+    places: { ...s.places, ...Object.fromEntries(created.map((p) => [p.id, p])) },
+    pollPlaces: { ...s.pollPlaces, [oid]: created.map((p) => p.id) },
+    votes: s.votes.filter((v) => v.outingId !== oid),
+  }));
+  const o = get().outings[oid];
+  if (o.status === 'voting') systemNote(oid, 'Đã thay lựa chọn bình chọn, phiếu cũ được xoá');
+}
+
+async function applyAgentResponse(oid: string, resp: AgentResponse) {
+  // State updates the reply talks about happen first, so attached cards show fresh data.
+  for (const a of resp.actions) {
+    if (a.type === 'update_outing') applyOutingUpdate(oid, a);
+    if (a.type === 'set_poll_places') applyPollPlaces(oid, a.places);
+  }
+  const o = get().outings[oid];
+  const placesChanged = resp.actions.some((a) => a.type === 'set_poll_places');
+
+  let attached: AgentCard | undefined;
+  for (const a of resp.actions) {
+    if (a.type === 'show_invite') attached = inviteCard(o);
+    else if (a.type === 'suggest_lock') attached = lockCard(o) ?? attached;
+    else if (a.type === 'show_card' && !attached) attached = cardForScreen(o, a.screen);
+  }
+  if (!attached && placesChanged && o.status === 'voting') attached = pollCard(o);
+  await agentSay(oid, resp.reply, attached, resp.sources);
+
+  for (const a of resp.actions) {
+    switch (a.type) {
+      case 'open_poll': await proposePoll(oid); break;
+      case 'make_cheaper': await cheaper(oid); break;
+      case 'add_cafe': await addCafe(oid); break;
+      case 'add_expense': {
+        const cur = get().outings[oid];
+        if (!cur.memberIds.includes(a.paidById)) break; // guardrail 2: unknown ids are dropped
+        addExpense(oid, { label: a.label, amount: a.amount, paidBy: a.paidById, sharedBy: 'all', category: guessExpenseCategory(a.label) });
+        systemNote(oid, `Đã ghi khoản chi: ${a.label} ${formatVND(a.amount)} · ${nameOf(a.paidById)} trả`);
+        break;
+      }
+      case 'send_reminders': {
+        const r = a.kind === 'vote' ? remindVotes(oid) : await remindFund(oid);
+        systemNote(oid, r.sent ? `Đã nhắc ${r.sent} người` : r.skipped ? 'Đã nhắc trong 12 giờ qua, chưa nhắc lại' : 'Không còn ai cần nhắc');
+        break;
+      }
+      default: break;
+    }
+  }
+}
+
+function guessTitle(lower: string): string {
+  const parts: string[] = [];
+  if (/phim/.test(lower)) parts.push('xem phim');
+  if (/lẩu/.test(lower)) parts.push('lẩu');
+  else if (/ăn|nướng|bbq/.test(lower)) parts.push('đi ăn');
+  if (/cà phê|cafe|cf\b/.test(lower)) parts.push('cà phê');
+  if (!parts.length) return 'Kèo cuối tuần';
+  const s = `${parts.join(' + ')} cuối tuần`;
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+async function scriptedAgent(oid: string, text: string) {
+  const s = get();
+  const o = s.outings[oid];
+  if (!o) throw new Error('missing outing');
+  const lower = text.normalize('NFC').toLowerCase();
+  const me = s.currentUserId;
+
+  const exp = parseExpenseMessage(text, o.memberIds.map((id) => ({ id, name: s.users[id]?.name ?? '' })), me);
+  if (exp) {
+    if (!atLeast(o, 'planned') || o.status === 'done') {
+      await agentSay(oid, 'Mình ghi khoản chi được khi kèo đã chốt và chưa tổng kết nha.');
+      return;
+    }
+    if (o.status === 'settling' && s.requests.some((r) => r.outingId === oid)) {
+      await agentSay(oid, 'Yêu cầu thanh toán đã gửi rồi nên mình không thêm khoản chi mới được nữa.');
+      return;
+    }
+    await tool(oid, 'Đang ghi khoản chi…', () => sleep(500));
+    addExpense(oid, { ...exp, sharedBy: 'all', category: guessExpenseCategory(exp.label) });
+    await agentSay(oid, `Đã ghi: ${exp.label} ${formatVND(exp.amount)}, ${nameOf(exp.paidBy)} trả. Chia đều cho ${o.memberIds.length} người, mỗi người ${formatVND(Math.round(exp.amount / o.memberIds.length))}.`,
+      splitCard(o, `${get().outings[oid].expenses.length} khoản chi`));
+    return;
+  }
+
+  if (/rẻ hơn|tiết kiệm/.test(lower)) return cheaper(oid);
+  if (/vẫn giữ/.test(lower)) return agentSay(oid, 'Ok, mình giữ phương án này. Bạn xem lịch trình rồi đặt nha.', itineraryCard(o));
+  if (/cà phê|cafe/.test(lower) && o.itinerary.length && o.status === 'planned') return addCafe(oid);
+  if (/đổi ngày/.test(lower)) {
+    return agentSay(oid, `Hiện kèo đang tính ${formatRange(o.dateRange.from, o.dateRange.to)}. Bạn muốn dời sang ngày nào? Mình sẽ mở lại bình chọn giờ rảnh cho cả nhóm.`);
+  }
+
+  switch (o.status) {
+    case 'draft': return intake(oid, text);
+    case 'inviting':
+      if (/bình chọn|vote|mở/.test(lower)) return proposePoll(oid);
+      return agentSay(oid, 'Mời đủ người rồi thì bấm "Mở bình chọn" nha. Mình sẽ đề xuất giờ và chỗ.', inviteCard(o));
+    case 'voting': return tallyReply(oid);
+    case 'planned':
+      return agentSay(oid, 'Lịch trình đã sẵn sàng. Những mục có tag "Đặt được trên MoMo" bạn đặt luôn được nha.', itineraryCard(o));
+    case 'booked':
+    case 'funding':
+      return agentSay(oid, o.fundId ? 'Đây là tình hình quỹ nhóm:' : 'Đặt xong rồi! Tạo Quỹ Nhóm để cả hội góp tiền chi tiêu trong chuyến nhé.', fundCard(o));
+    case 'ongoing':
+      return agentSay(oid, 'Có khoản nào phát sinh cứ nhắn mình kiểu "ăn tối 1tr2, Hà trả", mình ghi và chia giúp.');
+    case 'settling': {
+      const pending = s.requests.filter((r) => r.outingId === oid && r.kind === 'debt' && r.status !== 'paid');
+      return agentSay(oid, pending.length ? `Còn ${pending.length} khoản chưa trả: ${pending.map((r) => `${nameOf(r.from)} → ${nameOf(r.to)} ${formatVND(r.amount)}`).join('; ')}.` : 'Mình tính xong phần chia tiền rồi, bạn gửi yêu cầu thanh toán nha.', splitCard(o, pending.length ? `${pending.length} khoản chưa trả` : 'Sẵn sàng gửi yêu cầu'));
+    }
+    case 'done': return agentSay(oid, 'Kèo này đã xong. Tổng kết đây nha!', recapCard(o));
+    default: return agentSay(oid, 'Kèo này đã huỷ. Bạn lên kèo mới nhé.');
+  }
+}
+
+const inviteCard = (o: Outing): AgentCard =>
+  card('invite', 'Mời bạn bè', `${o.memberIds.length} người · vote bằng link, không cần đăng nhập`, {
+    primary: { label: 'Mời bạn bè', action: { type: 'invite' } },
+    secondary: { label: 'Mở bình chọn', action: { type: 'propose' } },
+  });
+
+async function intake(oid: string, text: string) {
+  const o = get().outings[oid];
+  const me = get().currentUserId;
+  const lower = text.normalize('NFC').toLowerCase();
+  const budgetToken = lower.match(/(\d+(?:[.,]\d+)?\s*(?:tr|triệu|k|nghìn|ngàn)\s*\d*)/);
+  const budget = (budgetToken && parseAmount(budgetToken[1])) || o.budgetPerPerson;
+  const count = lower.match(/(\d+)\s*(?:người|đứa|bạn|mạng)/);
+  let members = o.memberIds;
+  if (count) {
+    const n = Math.min(Math.max(Number(count[1]), 2), MEMBER_POOL.length);
+    members = [me, ...MEMBER_POOL.filter((u) => u !== me)].slice(0, n);
+  }
+  const preferences = [/chay/.test(lower) && 'ăn chay', /khuya/.test(lower) && 'không đi khuya'].filter(Boolean) as string[];
+  const city = detectDestination(text);
+  const title = city ? `Đi ${city}` : guessTitle(lower);
+
+  await tool(oid, 'Đang ghi nhận thông tin kèo…', () => sleep(700));
+  patchOuting(oid, { title, budgetPerPerson: budget, memberIds: members, preferences, status: 'inviting', ...(city ? { city } : {}) });
+  if (city) {
+    // Script has no places for this destination: never fall back to HCMC venues.
+    const known = city === 'Đà Lạt' ? ['dl-caudat', 'dl-langbiang', 'dl-tuyenlam'] : [];
+    useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: known } }));
+  }
+  const others = members.filter((m) => m !== me).map(nameOf).join(', ');
+  const next = get().outings[oid];
+  await agentSay(oid,
+    `Ok! Mình ghi nhận: "${title}", ${members.length} người (bạn và ${others}), tầm ${formatVND(budget)}/người, ${formatRange(next.dateRange.from, next.dateRange.to)}.\nGiờ mời hội bạn vào vote nha.`,
+    inviteCard(next));
+}
+
+/** "đi Ba Lan", "tới Đà Lạt" → the capitalised place name, unless it is HCMC. */
+function detectDestination(text: string): string | undefined {
+  const m = text.normalize('NFC').match(/(?:đi|tới|đến|qua|sang|ra)\s+((?:[A-ZĐÀ-Ỹ][\p{L}]*\s?){1,3})/u);
+  const name = m?.[1]?.trim();
+  if (!name || /^(Sài Gòn|Hồ Chí Minh|Tp|TP|Quận)/.test(name)) return undefined;
+  return name;
+}
+
+export async function proposePoll(oid: string) {
+  const o = get().outings[oid];
+  if (!o || atLeast(o, 'voting')) return;
+  await tool(oid, 'Đang tìm chỗ phù hợp…', () => sleep(900));
+  const opts = (get().pollPlaces[oid] ?? []).map((id) => get().places[id]).filter(Boolean);
+  if (!opts.length) {
+    await agentSay(oid, `Mình chưa có gợi ý chỗ chơi ở ${o.city}. Bạn nhắn tên vài chỗ muốn đi, hoặc thử lại sau ít phút để mình tra cứu trên internet nha.`);
+    return;
+  }
+  patchOuting(oid, { status: 'voting' });
+  markCards(oid, (a) => a.type === 'propose');
+  await agentSay(oid,
+    `Mình đề xuất ${opts.length} lựa chọn hợp ngân sách và mở bình chọn giờ rảnh ${formatRange(o.dateRange.from, o.dateRange.to)}:\n${opts.map((p) => `• ${p.name} · dự kiến ${formatVND(p.estCostPerPerson)}/người`).join('\n')}`,
+    pollCard(o));
+  void simulateFriendsVoting(oid);
+}
+
+/** Demo only: a few friends "vote" a moment later so the organiser can reach quorum. */
+async function simulateFriendsVoting(oid: string) {
+  await sleep(3500);
+  const s = get();
+  const o = s.outings[oid];
+  if (!o || o.status !== 'voting') return;
+  const voted = new Set(votersOf(s.availability, s.votes, oid));
+  const needed = Math.max(0, Math.ceil(o.memberIds.length * LOCK_QUORUM) - 1);
+  const friends = o.memberIds.filter((u) => u !== o.organiserId && !voted.has(u)).slice(0, needed);
+  if (!friends.length) return;
+  const days = daysBetween(o.dateRange.from, o.dateRange.to);
+  const opts = s.pollPlaces[oid] ?? [];
+  useKeo.setState((st) => ({
+    availability: [
+      ...st.availability.filter((a) => !(a.outingId === oid && friends.includes(a.userId))),
+      ...friends.map((u, i) => ({
+        outingId: oid, userId: u,
+        slots: [{ date: days[0], part: 'toi' as const }, ...(i % 2 ? [{ date: days[days.length - 1], part: 'chieu' as const }] : [])],
+      })),
+    ],
+    votes: [
+      ...st.votes.filter((v) => !(v.outingId === oid && friends.includes(v.userId))),
+      ...friends.map((u, i) => ({ outingId: oid, userId: u, placeId: opts[i % 2 === 0 ? 0 : Math.min(1, opts.length - 1)] })),
+    ],
+  }));
+  systemNote(oid, `${friends.map(nameOf).join(', ')} vừa vote`);
+}
+
+async function tallyReply(oid: string) {
+  await tool(oid, 'Đang đếm phiếu…', () => sleep(500));
+  const s = get();
+  const o = s.outings[oid];
+  const voters = votersOf(s.availability, s.votes, oid);
+  const missing = o.memberIds.filter((u) => !voters.includes(u)).map(nameOf);
+  const best = bestChoice(o, s);
+  const quorum = voters.length / o.memberIds.length >= LOCK_QUORUM;
+  if (best && quorum) {
+    const place = s.places[best.placeId];
+    await agentSay(oid,
+      `Đã có ${voters.length}/${o.memberIds.length} người vote${missing.length ? ` (còn ${missing.join(', ')})` : ''}. Đang dẫn đầu: ${slotLabel(best.slot)} tại ${place.name}. Chốt luôn nhé?`,
+      card('poll', 'Chốt kèo?', `${slotLabel(best.slot)} · ${place.name}`, {
+        state: 'awaiting',
+        primary: { label: t('cta.lockPlan'), action: { type: 'lock' } },
+        secondary: { label: 'Xem phiếu', action: { type: 'nav', href: href(oid, 'vote') } },
+      }));
+    return;
+  }
+  await agentSay(oid,
+    `Mới có ${voters.length}/${o.memberIds.length} người vote${missing.length ? `, còn ${missing.join(', ')}` : ''}. Cần ít nhất ${Math.ceil(o.memberIds.length * LOCK_QUORUM)} người để chốt. Mình nhắc giúp nhé?`,
+    card('poll', 'Bình chọn đang mở', `${voters.length}/${o.memberIds.length} người đã vote`, {
+      primary: { label: 'Vote ngay', action: { type: 'nav', href: href(oid, 'vote') } },
+      secondary: { label: t('cta.remindVote'), action: { type: 'say', text: 'Nhắc người chưa vote' } },
+    }));
+}
+
+// ---------------- lock + itinerary ----------------
+
+export function submitVote(oid: string, userId: UserId, slots: TimeSlot[], placeId?: string) {
+  useKeo.setState((s) => ({
+    availability: [...s.availability.filter((a) => !(a.outingId === oid && a.userId === userId)), { outingId: oid, userId, slots }],
+    votes: [
+      ...s.votes.filter((v) => !(v.outingId === oid && v.userId === userId)),
+      ...(placeId ? [{ outingId: oid, userId, placeId }] : []),
+    ],
+  }));
+  const s = get();
+  const o = s.outings[oid];
+  const n = votersOf(s.availability, s.votes, oid).length;
+  systemNote(oid, `${nameOf(userId)} đã vote · ${n}/${o.memberIds.length} người`);
+  if (userId !== o.organiserId) {
+    notificationService.push(o.organiserId, { title: 'Có người vừa vote', body: `${nameOf(userId)} đã vote cho "${o.title}"`, deepLink: href(oid, 'vote') });
+  }
+}
+
+/** Organiser tap (spec 8.2 lock_plan). */
+export async function lockPlan(oid: string) {
+  const s = get();
+  const o = s.outings[oid];
+  if (!o || o.status !== 'voting') return;
+  if (s.currentUserId !== o.organiserId) throw new Error('organiser only');
+  const best = bestChoice(o, s);
+  if (!best) throw new Error('no votes');
+  const place = s.places[best.placeId];
+  patchOuting(oid, { lockedSlot: best.slot, lockedPlaceId: best.placeId, status: 'planned' });
+  markCards(oid, (a) => a.type === 'lock');
+  systemNote(oid, `Đã chốt: ${slotLabel(best.slot)} tại ${place.name}`);
+  for (const u of o.memberIds) {
+    if (u !== o.organiserId) notificationService.push(u, { title: 'Kèo đã chốt', body: `"${o.title}": ${slotLabel(best.slot)} tại ${place.name}`, deepLink: href(oid, 'plan') });
+  }
+  const items = await tool(oid, 'Đang lên lịch trình…', async () => {
+    await sleep(800);
+    return draftItinerary(get().outings[oid]);
+  });
+  patchOuting(oid, { itinerary: items });
+  await announceItinerary(oid, 'Mình đã lên lịch trình dự kiến');
+}
+
+async function announceItinerary(oid: string, lead: string) {
+  const o = get().outings[oid];
+  const est = estPerPerson(o.itinerary);
+  const bookable = o.itinerary.filter((i) => i.bookable && !i.bookingId).length;
+  await agentSay(oid, `${lead}: ${o.itinerary.length} hoạt động, dự kiến ${formatVND(est)}/người.${bookable ? ` ${bookable} mục đặt được ngay trên MoMo.` : ''}`, itineraryCard(o));
+  if (est > o.budgetPerPerson) await agentSay(oid, t('agent.overBudgetAsk', { amount: formatVND(est - o.budgetPerPerson) }));
+}
+
+const byTime = (a: ItineraryItem, b: ItineraryItem) => a.day.localeCompare(b.day) || a.start.localeCompare(b.start);
+const item = (p: Omit<ItineraryItem, 'id'>): ItineraryItem => ({ id: uid('it'), ...p });
+
+export function draftItinerary(o: Outing): ItineraryItem[] {
+  const s = get();
+  const place = o.lockedPlaceId ? s.places[o.lockedPlaceId] : undefined;
+  if (o.city === 'Đà Lạt') {
+    const days = daysBetween(o.dateRange.from, o.dateRange.to);
+    const [d0, d1 = d0] = days;
+    const last = days[days.length - 1];
+    return [
+      item({ day: d0, start: '06:00', end: '13:00', title: 'Xe khách TP.HCM → Đà Lạt', category: 'bus', estCostPerPerson: 300000, bookable: true }),
+      // TODO(open): confirm MoMo still sells hotel stays (spec section 1).
+      item({ day: d0, start: '14:00', title: 'Nhận phòng homestay', category: 'hotel', estCostPerPerson: 350000, bookable: true }),
+      item({ day: d0, start: '18:30', title: 'Lẩu gà lá é', category: 'food', estCostPerPerson: 150000, bookable: false }),
+      item({ day: d1, start: '05:00', title: place?.name ?? 'Tour trong ngày', category: 'tour', placeId: place?.id, estCostPerPerson: place?.estCostPerPerson ?? 400000, bookable: true }),
+      item({ day: d1, start: '12:30', title: 'Cà phê view đồi', category: 'cafe', estCostPerPerson: 80000, bookable: false }),
+      item({ day: d1, start: '19:00', title: 'Chợ đêm Đà Lạt', category: 'food', estCostPerPerson: 120000, bookable: false }),
+      item({ day: last, start: '13:00', end: '20:00', title: 'Xe khách Đà Lạt → TP.HCM', category: 'bus', estCostPerPerson: 300000, bookable: true }),
+    ].sort(byTime);
+  }
+  // Anywhere else: internet-suggested places are "tự túc" unless a MoMo service sells them;
+  // getting there (flights) and staying (hotels) go through MoMo's own booking utilities.
+  const days = daysBetween(o.dateRange.from, o.dateRange.to);
+  const day = o.lockedSlot?.date ?? days[0];
+  const start = { sang: '09:00', chieu: '14:00', toi: '18:30' }[o.lockedSlot?.part ?? 'toi'];
+  const out: ItineraryItem[] = [];
+  const away = !/tp\.?\s*hcm|hồ chí minh|sài gòn/i.test(o.city);
+  if (away && momoCanBook('flight', o.city)) {
+    out.push(item({ day: days[0], start: '06:00', title: `Vé máy bay khứ hồi TP.HCM ⇄ ${o.city}`, category: 'flight', estCostPerPerson: catalog('flight', o.city)[0].pricePerPerson, bookable: true }));
+  }
+  if (away && days.length > 1) {
+    out.push(item({ day: days[0], start: '14:00', title: `Nhận phòng ở ${o.city}`, category: 'hotel', estCostPerPerson: 0, bookable: momoCanBook('hotel', o.city) }));
+  }
+  out.push(item({
+    day, start: away && day === days[0] ? '16:00' : start, title: place?.name ?? 'Hoạt động chính', category: place?.category ?? 'other', placeId: place?.id,
+    estCostPerPerson: place?.estCostPerPerson ?? 0, bookable: place ? momoCanBook(place.category, o.city) : false,
+  }));
+  if (!away) {
+    if (place?.category === 'cinema') out.push(item({ day, start: addMinutes(start, 150), title: 'Ăn tối gần rạp', category: 'food', estCostPerPerson: 120000, bookable: false }));
+    if (place?.category !== 'cafe') out.push(item({ day, start: addMinutes(start, 240), title: 'Cà phê tán gẫu', category: 'cafe', estCostPerPerson: 50000, bookable: false }));
+  }
+  // Other places from the poll are kept as optional extras on the following days.
+  if (away) {
+    const extras = (s.pollPlaces[o.id] ?? []).filter((id) => id !== place?.id).map((id) => s.places[id]).filter(Boolean);
+    extras.forEach((p, i) => out.push(item({ day: days[Math.min(i + 1, days.length - 1)], start: '10:00', title: p.name, category: p.category, placeId: p.id, estCostPerPerson: p.estCostPerPerson, bookable: momoCanBook(p.category, o.city) })));
+  }
+  return out.sort(byTime);
+}
+
+async function cheaper(oid: string) {
+  const o = get().outings[oid];
+  if (!o.itinerary.length) return agentSay(oid, 'Chốt kèo xong mình mới tìm được phương án rẻ hơn nha.');
+  const before = estPerPerson(o.itinerary);
+  const next = await tool(oid, 'Đang tìm phương án rẻ hơn…', () =>
+    Promise.all(o.itinerary.map(async (it) => {
+      if (it.bookingId) return it;
+      if (it.bookable) {
+        const opts = await bookingService.search({ category: it.category, city: o.city, date: it.day, partySize: o.memberIds.length, placeId: it.placeId });
+        const cheapest = opts[0];
+        return cheapest && cheapest.pricePerPerson < it.estCostPerPerson ? { ...it, estCostPerPerson: cheapest.pricePerPerson } : it;
+      }
+      return { ...it, estCostPerPerson: Math.round((it.estCostPerPerson * 0.8) / 10000) * 10000 };
+    })),
+  );
+  patchOuting(oid, { itinerary: next });
+  const after = estPerPerson(next);
+  if (after >= before) return agentSay(oid, 'Đây đã là phương án tiết kiệm nhất mình tìm được. Mình giữ nguyên nha.');
+  await announceItinerary(oid, `Mình đổi sang suất rẻ hơn và quán bình dân hơn, bớt ${formatVND(before - after)}/người`);
+}
+
+async function addCafe(oid: string) {
+  const o = get().outings[oid];
+  const last = o.itinerary[o.itinerary.length - 1];
+  await tool(oid, 'Đang tìm quán cà phê…', () => sleep(700));
+  patchOuting(oid, {
+    itinerary: [...o.itinerary, item({ day: last?.day ?? o.dateRange.to, start: '15:30', title: 'Cà phê thư giãn', category: 'cafe', estCostPerPerson: 70000, bookable: false })].sort(byTime),
+  });
+  await announceItinerary(oid, 'Đã thêm một quán cà phê');
+}
+
+export function updateItineraryItem(oid: string, itemId: string, patch: Partial<ItineraryItem>) {
+  patchOuting(oid, (o) => ({ itinerary: o.itinerary.map((i) => (i.id === itemId ? { ...i, ...patch } : i)).sort(byTime) }));
+}
+
+// ---------------- booking (prepare_booking → ConfirmSheet → confirm) ----------------
+
+export async function prepareBooking(oid: string, optionId: string) {
+  const o = get().outings[oid];
+  return bookingService.hold(optionId, o.memberIds.length);
+}
+
+/** Runs only from ConfirmSheet. */
+export async function confirmBooking(oid: string, itemId: string, option: BookingOption, holdId: string, source: PaySource) {
+  const s = get();
+  const o = s.outings[oid];
+  const payerId = s.currentUserId;
+  const { bookingId, code } = await bookingService.confirm(holdId, { userId: payerId, source });
+  const total = option.pricePerPerson * o.memberIds.length;
+  useKeo.setState((st) => ({
+    bookings: { ...st.bookings, [bookingId]: { bookingId, code, optionId: option.id, outingId: oid, itemId, total, payerId, source } },
+  }));
+  patchOuting(oid, (cur) => ({
+    itinerary: cur.itinerary.map((i) => (i.id === itemId ? { ...i, bookingId, estCostPerPerson: option.pricePerPerson } : i)),
+    expenses: [...cur.expenses, {
+      id: uid('ex'), label: option.title, amount: total, paidBy: source === 'wallet' ? payerId : FUND_ID,
+      sharedBy: 'all', category: expenseCategoryOf(option.category),
+    }],
+  }));
+  const after = get().outings[oid];
+  const allBooked = after.itinerary.filter((i) => i.bookable).every((i) => i.bookingId);
+  if (allBooked && after.status === 'planned') patchOuting(oid, { status: 'booked' });
+  void (async () => {
+    await agentSay(oid, `Đã đặt ${option.title} (${option.time}). Mã đặt chỗ: ${code}.`,
+      card('booking', t('status.booked'), `${option.title} · ${formatVND(total)}`, { state: 'confirmed', primary: { label: 'Xem đặt chỗ', action: { type: 'nav', href: href(oid, 'book') } } }));
+    if (allBooked && !after.fundId) {
+      await agentSay(oid, 'Đặt xong hết rồi! Tạo Quỹ Nhóm để cả hội góp tiền cho chi tiêu trong chuyến nhé.', fundCard(get().outings[oid]));
+    }
+  })();
+  return { code, bookingId };
+}
+
+// ---------------- fund ----------------
+
+export function fundTarget(o: Outing): VND {
+  const perPerson = o.itinerary.filter((i) => !i.bookable).reduce((a, i) => a + i.estCostPerPerson, 0);
+  return Math.max(100_000, Math.ceil((perPerson * o.memberIds.length) / 10_000) * 10_000);
+}
+
+export function fundSharePerPerson(o: Outing): VND {
+  const f = o.fundId ? get().funds[o.fundId] : undefined;
+  const target = f?.target ?? fundTarget(o);
+  return Math.ceil(target / o.memberIds.length / 1000) * 1000;
+}
+
+/** Organiser tap (spec 8.2 create_fund). */
+export async function createFundForOuting(oid: string) {
+  const o = get().outings[oid];
+  const fund = await groupFundService.create({ ownerId: o.organiserId, name: o.title, target: fundTarget(o), memberIds: o.memberIds, outingId: oid });
+  patchOuting(oid, (cur) => ({ fundId: fund.id, status: atLeast(cur, 'funding') ? cur.status : 'funding' }));
+  const share = fundSharePerPerson(get().outings[oid]);
+  for (const u of o.memberIds) {
+    if (u !== o.organiserId) notificationService.push(u, { title: 'Quỹ nhóm mới', body: `Góp ${formatVND(share)} vào quỹ "${fund.name}" nha`, deepLink: href(oid, 'fund') });
+  }
+  void agentSay(oid, `Đã tạo Quỹ Nhóm "${fund.name}", mục tiêu ${formatVND(fund.target ?? 0)} (mỗi người ${formatVND(share)}). ${t('fund.transparency')}`, fundCard(get().outings[oid]));
+  return fund;
+}
+
+/** Runs only from ConfirmSheet ("Nạp quỹ"). */
+export async function contributeToFund(oid: string, amount: VND) {
+  const s = get();
+  const o = s.outings[oid];
+  if (!o.fundId) throw new Error('no fund');
+  const me = s.currentUserId;
+  await groupFundService.contribute(o.fundId, me, amount);
+  systemNote(oid, `${nameOf(me)} đã góp ${formatVND(amount)} vào quỹ`);
+  if (me !== o.organiserId) notificationService.push(o.organiserId, { title: 'Có người góp quỹ', body: `${nameOf(me)} vừa góp ${formatVND(amount)}`, deepLink: href(oid, 'fund') });
+}
+
+function rateLimited(kind: string, oid: string, userIds: UserId[]): { send: UserId[]; skipped: UserId[] } {
+  const now = Date.now();
+  const r = get().reminders;
+  const send = userIds.filter((u) => !r[`${kind}:${oid}:${u}`] || now - r[`${kind}:${oid}:${u}`] >= REMIND_WINDOW_MS);
+  const skipped = userIds.filter((u) => !send.includes(u));
+  useKeo.setState((s) => ({ reminders: { ...s.reminders, ...Object.fromEntries(send.map((u) => [`${kind}:${oid}:${u}`, now])) } }));
+  return { send, skipped };
+}
+
+export function membersNotContributed(o: Outing, s: KeoState = get()): UserId[] {
+  const paid = contributionsOf(s.fundTxs, o.fundId);
+  const share = fundSharePerPerson(o);
+  return o.memberIds.filter((u) => (paid[u] ?? 0) < share);
+}
+
+export async function remindFund(oid: string) {
+  const o = get().outings[oid];
+  if (!o.fundId) return { sent: 0, skipped: 0 };
+  const { send, skipped } = rateLimited('fund', oid, membersNotContributed(o).filter((u) => u !== get().currentUserId));
+  if (send.length) await groupFundService.remind(o.fundId, send);
+  return { sent: send.length, skipped: skipped.length };
+}
+
+export function remindVotes(oid: string) {
+  const s = get();
+  const o = s.outings[oid];
+  const voters = votersOf(s.availability, s.votes, oid);
+  const { send, skipped } = rateLimited('vote', oid, o.memberIds.filter((u) => !voters.includes(u)));
+  for (const u of send) notificationService.push(u, { title: 'Nhắc vote', body: t('remind.vote', { name: nameOf(u), title: o.title }), deepLink: href(oid, 'vote') });
+  return { sent: send.length, skipped: skipped.length };
+}
+
+// ---------------- the outing itself ----------------
+
+export function startOuting(oid: string) {
+  patchOuting(oid, { status: 'ongoing' });
+  void agentSay(oid, 'Chúc cả nhóm đi chơi vui! Có khoản nào phát sinh cứ nhắn mình kiểu "ăn tối 1tr2, Hà trả", mình ghi và chia giúp.');
+}
+
+export function finishOuting(oid: string) {
+  patchOuting(oid, { status: 'settling' });
+  const o = get().outings[oid];
+  const split = outingSplit(o);
+  void agentSay(oid, `Về tới nhà rồi ha! Tổng chi ${formatVND(split.total)}. Mình đã tính cách chia ít lượt chuyển nhất: ${split.transfers.length} lượt${split.leftover ? `, hoàn trước ${formatVND(split.leftover)} quỹ dư` : ''}.`,
+    splitCard(o, `${split.transfers.length} lượt chuyển${split.leftover ? ` · hoàn quỹ ${formatVND(split.leftover)}` : ''}`));
+}
+
+export function addExpense(oid: string, e: Omit<Expense, 'id'>) {
+  patchOuting(oid, (o) => ({ expenses: [...o.expenses, { id: uid('ex'), ...e }] }));
+}
+
+export function updateExpense(oid: string, id: string, patch: Partial<Expense>) {
+  patchOuting(oid, (o) => ({ expenses: o.expenses.map((e) => (e.id === id ? { ...e, ...patch } : e)) }));
+}
+
+/** Runs only from ConfirmSheet ("Thanh toán bằng quỹ"). */
+export async function payExpenseFromFund(oid: string, e: { label: string; amount: VND; category?: Expense['category'] }) {
+  const s = get();
+  const o = s.outings[oid];
+  if (!o.fundId) throw new Error('no fund');
+  await groupFundService.pay(o.fundId, s.currentUserId, e.amount, e.label);
+  addExpense(oid, { label: e.label, amount: e.amount, paidBy: FUND_ID, sharedBy: 'all', category: e.category ?? guessExpenseCategory(e.label) });
+}
+
+export function addSampleExpenses(oid: string) {
+  const o = get().outings[oid];
+  const m = o.memberIds;
+  const pick = (i: number) => m[Math.min(i, m.length - 1)];
+  const samples: Omit<Expense, 'id'>[] = o.city === 'Đà Lạt'
+    ? [
+        { label: 'Lẩu gà lá é', amount: 1_200_000, paidBy: pick(2), sharedBy: 'all', category: 'an_uong' },
+        { label: 'Cà phê view đồi', amount: 480_000, paidBy: pick(1), sharedBy: 'all', category: 'an_uong' },
+        { label: 'Grab đi chợ đêm', amount: 210_000, paidBy: pick(3), sharedBy: 'all', category: 'di_chuyen' },
+        { label: 'Ăn vặt chợ đêm', amount: 650_000, paidBy: o.organiserId, sharedBy: 'all', category: 'an_uong' },
+      ]
+    : [
+        { label: 'Ăn tối', amount: 900_000, paidBy: pick(1), sharedBy: 'all', category: 'an_uong' },
+        { label: 'Cà phê', amount: 240_000, paidBy: pick(2), sharedBy: 'all', category: 'an_uong' },
+        { label: 'Grab về', amount: 120_000, paidBy: o.organiserId, sharedBy: 'all', category: 'di_chuyen' },
+      ];
+  for (const e of samples) addExpense(oid, e);
+}
+
+export function outingSplit(o: Outing, s: KeoState = get()): SplitResult {
+  return computeSplit({ members: o.memberIds, expenses: o.expenses, contributions: contributionsOf(s.fundTxs, o.fundId) });
+}
+
+/** Runs only from ConfirmSheet: refunds leftover fund money, then requests the transfers. */
+export async function sendPaymentRequests(oid: string) {
+  const s = get();
+  const o = s.outings[oid];
+  const me = s.currentUserId;
+  if (me !== o.organiserId) throw new Error('organiser only');
+  if (s.requests.some((r) => r.outingId === oid)) return;
+  const split = outingSplit(o, s);
+
+  if (o.fundId && split.leftover > 0) {
+    const fundId = o.fundId;
+    await Promise.all(Object.entries(split.refunds).filter(([, v]) => v > 0).map(async ([u, amount]) => {
+      await groupFundService.refund(fundId, me, u, amount, `Hoàn quỹ dư "${o.title}"`);
+      useKeo.setState((st) => ({
+        requests: [...st.requests, { requestId: uid('req'), outingId: oid, from: FUND_ID, to: u, amount, memo: 'Hoàn quỹ dư', status: 'paid', kind: 'refund' }],
+      }));
+    }));
+  }
+  if (o.fundId) {
+    const f = get().funds[o.fundId];
+    if (f && f.balance === 0) useKeo.setState((st) => ({ funds: { ...st.funds, [f.id]: { ...f, open: false } } }));
+  }
+
+  await Promise.all(split.transfers.map(async (tr) => {
+    await transferService.requestPayment({ from: tr.from, to: tr.to, amount: tr.amount, memo: `Chia tiền "${o.title}"`, outingId: oid });
+    notificationService.push(tr.from, { title: 'Yêu cầu thanh toán', body: `Bạn cần trả ${formatVND(tr.amount)} cho ${nameOf(tr.to)}`, deepLink: href(oid, 'split') });
+  }));
+
+  if (!split.transfers.length) {
+    patchOuting(oid, { status: 'done' });
+    void agentSay(oid, 'Không ai phải chuyển thêm. Kèo xong rồi, tổng kết đây nha!', recapCard(get().outings[oid]));
+    return;
+  }
+  void agentSay(oid, `Đã gửi ${split.transfers.length} yêu cầu thanh toán${split.leftover ? ` và hoàn ${formatVND(split.leftover)} quỹ dư` : ''}. Mình sẽ báo khi mọi người trả xong.`,
+    splitCard(o, `${split.transfers.length} yêu cầu đang chờ`));
+}
+
+/** Runs only from ConfirmSheet ("Trả ngay"). */
+export async function payRequest(requestId: string) {
+  const s = get();
+  const r = s.requests.find((x) => x.requestId === requestId);
+  if (!r) throw new Error('missing request');
+  await transferService.pay(requestId, s.currentUserId);
+  notificationService.push(r.to, { title: 'Đã nhận tiền', body: `${nameOf(r.from)} đã trả bạn ${formatVND(r.amount)}`, deepLink: href(r.outingId, 'split') });
+  systemNote(r.outingId, `${nameOf(r.from)} đã trả ${formatVND(r.amount)} cho ${nameOf(r.to)}`);
+  const left = get().requests.filter((x) => x.outingId === r.outingId && x.kind === 'debt' && x.status !== 'paid');
+  if (!left.length) {
+    patchOuting(r.outingId, { status: 'done' });
+    void agentSay(r.outingId, 'Cả nhóm đã trả xong! Tổng kết đây nha.', recapCard(get().outings[r.outingId]));
+  }
+}
+
+// ---------------- members / misc ----------------
+
+export function joinWithName(oid: string, rawName: string): UserId {
+  const name = rawName.trim().normalize('NFC');
+  const s = get();
+  const o = s.outings[oid];
+  const existing = o.memberIds.find((u) => s.users[u]?.name.toLowerCase() === name.toLowerCase());
+  let id = existing;
+  if (!id) {
+    id = uid('guest');
+    const guest = { id, name, hasMoMo: false };
+    useKeo.setState((st) => ({ users: { ...st.users, [guest.id]: guest } }));
+    patchOuting(oid, (cur) => ({ memberIds: [...cur.memberIds, guest.id] }));
+    systemNote(oid, `${name} vừa tham gia qua link mời`);
+  }
+  get().setCurrentUser(id);
+  return id;
+}
+
+export function addMember(oid: string, userId: UserId) {
+  patchOuting(oid, (o) => ({ memberIds: o.memberIds.includes(userId) ? o.memberIds : [...o.memberIds, userId] }));
+  systemNote(oid, `Đã mời ${nameOf(userId)}`);
+}
+
+export function renameKeo(oid: string, title: string) {
+  if (title.trim()) patchOuting(oid, { title: title.trim() });
+}
+
+export function cancelKeo(oid: string) {
+  const o = get().outings[oid];
+  if (o && !atLeast(o, 'ongoing')) {
+    patchOuting(oid, { status: 'cancelled' });
+    systemNote(oid, 'Kèo đã huỷ');
+  }
+}
+
+export function stepOf(status: OutingStatus): number {
+  switch (status) {
+    case 'planned': return 1;
+    case 'booked': return 2;
+    case 'funding':
+    case 'ongoing':
+    case 'settling': return 3;
+    case 'done': return 4;
+    default: return 0;
+  }
+}
+
+export function nextActionLabel(o: Outing, s: KeoState): string {
+  switch (o.status) {
+    case 'draft': return 'Đang trò chuyện với trợ lý';
+    case 'inviting': return 'Mời bạn bè rồi mở bình chọn';
+    case 'voting': {
+      const n = o.memberIds.length - votersOf(s.availability, s.votes, o.id).length;
+      return n ? `${n} người chưa vote` : 'Đủ phiếu, chốt kèo thôi';
+    }
+    case 'planned': return 'Xem lịch trình & đặt chỗ';
+    case 'booked': return 'Tạo quỹ nhóm';
+    case 'funding': {
+      const n = membersNotContributed(o, s).length;
+      return n ? `${n} người chưa góp quỹ` : 'Quỹ đã đủ';
+    }
+    case 'ongoing': return 'Đang đi chơi';
+    case 'settling': {
+      const n = s.requests.filter((r) => r.outingId === o.id && r.kind === 'debt' && r.status !== 'paid').length;
+      return n ? `${n} khoản chưa trả` : 'Gửi yêu cầu thanh toán';
+    }
+    case 'done': return 'Xem tổng kết';
+    default: return 'Đã huỷ';
+  }
+}

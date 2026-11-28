@@ -1,0 +1,21 @@
+[
+  { "id": "cin-1", "category": "cinema", "city": "TP.HCM", "title": "CGV Vincom Đồng Khởi · 2D", "time": "18:30", "pricePerPerson": 110000, "seatsLeft": 24, "imageUrl": "" },
+  { "id": "cin-2", "category": "cinema", "city": "TP.HCM", "title": "CGV Vincom Đồng Khởi · 2D", "time": "20:45", "pricePerPerson": 120000, "seatsLeft": 12, "imageUrl": "" },
+  { "id": "cin-3", "category": "cinema", "city": "TP.HCM", "title": "Galaxy Nguyễn Du · 2D", "time": "19:15", "pricePerPerson": 95000, "seatsLeft": 30, "imageUrl": "" },
+  { "id": "cin-4", "category": "cinema", "city": "TP.HCM", "title": "Lotte Cinema Gò Vấp · 2D", "time": "19:00", "pricePerPerson": 90000, "seatsLeft": 40, "imageUrl": "" },
+  { "id": "cin-5", "category": "cinema", "city": "TP.HCM", "title": "BHD Star Bitexco · IMAX", "time": "21:00", "pricePerPerson": 180000, "seatsLeft": 8, "imageUrl": "" },
+  { "id": "cin-6", "category": "cinema", "city": "TP.HCM", "title": "CGV Crescent Mall · Gold Class", "time": "20:00", "pricePerPerson": 250000, "seatsLeft": 6, "imageUrl": "" },
+
+  { "id": "tour-1", "category": "tour", "city": "Đà Lạt", "placeId": "dl-caudat", "title": "Săn mây Cầu Đất · xe đón tận nơi", "time": "04:30", "pricePerPerson": 450000, "seatsLeft": 10, "imageUrl": "" },
+  { "id": "tour-2", "category": "tour", "city": "Đà Lạt", "placeId": "dl-caudat", "title": "Săn mây Cầu Đất · tự túc + vé đồi chè", "time": "05:00", "pricePerPerson": 320000, "seatsLeft": 16, "imageUrl": "" },
+  { "id": "tour-3", "category": "tour", "city": "Đà Lạt", "placeId": "dl-langbiang", "title": "Langbiang xe jeep + Thung lũng Vàng", "time": "08:00", "pricePerPerson": 380000, "seatsLeft": 12, "imageUrl": "" },
+  { "id": "tour-4", "category": "tour", "city": "Đà Lạt", "placeId": "dl-tuyenlam", "title": "Chèo SUP hồ Tuyền Lâm", "time": "07:30", "pricePerPerson": 320000, "seatsLeft": 8, "imageUrl": "" },
+
+  { "id": "bus-1", "category": "bus", "city": "Đà Lạt", "title": "Phương Trang · giường nằm", "time": "06:00", "pricePerPerson": 300000, "seatsLeft": 14, "imageUrl": "" },
+  { "id": "bus-2", "category": "bus", "city": "Đà Lạt", "title": "Thành Bưởi · limousine 22 chỗ", "time": "07:00", "pricePerPerson": 380000, "seatsLeft": 9, "imageUrl": "" },
+  { "id": "bus-3", "category": "bus", "city": "Đà Lạt", "title": "Kumho Samco · giường nằm", "time": "05:30", "pricePerPerson": 270000, "seatsLeft": 20, "imageUrl": "" },
+
+  { "id": "hot-1", "category": "hotel", "city": "Đà Lạt", "title": "Homestay Đồi Thông · 2 đêm, 3 phòng", "time": "14:00", "pricePerPerson": 350000, "seatsLeft": 6, "imageUrl": "" },
+  { "id": "hot-2", "category": "hotel", "city": "Đà Lạt", "title": "Khách sạn trung tâm · 2 đêm", "time": "14:00", "pricePerPerson": 520000, "seatsLeft": 10, "imageUrl": "" },
+  { "id": "hot-3", "category": "hotel", "city": "Đà Lạt", "title": "Villa gần hồ Xuân Hương · nguyên căn 2 đêm", "time": "14:00", "pricePerPerson": 420000, "seatsLeft": 8, "imageUrl": "" }
+]

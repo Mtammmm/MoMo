@@ -1,0 +1,46 @@
+@import '../styles/tokens.css';
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body {
+  background: #e9e9ee;
+  color: var(--color-text);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Hero cards: banknote-style guilloche, spec section 1 */
+.banknote {
+  background-color: var(--color-primary);
+  background-image:
+    repeating-radial-gradient(circle at 115% -15%, rgba(255, 255, 255, 0.11) 0 1px, transparent 1px 9px),
+    repeating-radial-gradient(circle at -15% 115%, rgba(255, 255, 255, 0.08) 0 1px, transparent 1px 11px),
+    linear-gradient(135deg, #e0368f 0%, #d42a87 45%, #a81a68 100%);
+}
+
+/* Soft pink app header, like the current MoMo tabs */
+.momo-sky {
+  background: linear-gradient(180deg, #ffd3e8 0%, #ffe9f3 55%, var(--color-bg) 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

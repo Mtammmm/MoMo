@@ -1,0 +1,98 @@
+// Spec section 7.1, plus the prototype-only records the mock services keep.
+export type UserId = string;
+export type VND = number; // integer đồng
+
+export interface User { id: UserId; name: string; avatarUrl?: string; hasMoMo: boolean; phoneMasked?: string; }
+
+export type OutingStatus =
+  | 'draft' | 'inviting' | 'voting' | 'planned' | 'booked'
+  | 'funding' | 'ongoing' | 'settling' | 'done' | 'cancelled';
+
+export interface Outing {
+  id: string; title: string; organiserId: UserId; memberIds: UserId[];
+  status: OutingStatus;
+  budgetPerPerson: VND; city: string;
+  dateRange: { from: string; to: string };          // ISO dates
+  preferences: string[];                             // e.g. ['chay', 'không đi khuya']
+  lockedSlot?: TimeSlot; lockedPlaceId?: string;
+  itinerary: ItineraryItem[];
+  fundId?: string;
+  expenses: Expense[];
+  createdAt: string;
+  /** Which basics the organiser actually told us (spec K02 intake). Missing ones are asked, never assumed. */
+  confirmed?: Partial<Record<InfoKey, boolean>>;
+}
+
+export type InfoKey = 'destination' | 'members' | 'budget' | 'dates';
+
+export interface TimeSlot { date: string; part: 'sang' | 'chieu' | 'toi'; }
+export interface Availability { outingId: string; userId: UserId; slots: TimeSlot[]; }
+export interface PlaceOption { id: string; name: string; imageUrl: string; category: Category; estCostPerPerson: VND; distanceKm?: number; }
+export interface PlaceVote { outingId: string; userId: UserId; placeId: string; }
+
+export type Category = 'cinema' | 'food' | 'cafe' | 'tour' | 'flight' | 'bus' | 'hotel' | 'other';
+
+export interface ItineraryItem {
+  id: string; day: string; start: string; end?: string;
+  title: string; category: Category; placeId?: string;
+  estCostPerPerson: VND; bookable: boolean; bookingId?: string;
+}
+
+/** Recap buckets (spec K09). Not in the spec's Expense type; optional so the spec shape still fits. */
+export type ExpenseCategory = 'an_uong' | 've' | 'di_chuyen' | 'khac';
+
+export interface Expense {
+  id: string; label: string; amount: VND; paidBy: UserId; sharedBy: UserId[] | 'all';
+  weights?: Record<UserId, number>; category?: ExpenseCategory;
+}
+
+export interface Transfer { from: UserId; to: UserId; amount: VND; status: 'pending' | 'paid' | 'overdue'; }
+
+// ---- Mock MoMo service records (section 7.2–7.5) ----
+
+export interface BookingOption { id: string; category: Category; title: string; time: string; pricePerPerson: VND; seatsLeft: number; imageUrl: string; }
+export interface BookingOptionRecord extends BookingOption { city: string; placeId?: string; }
+export interface Hold { holdId: string; optionId: string; partySize: number; total: VND; expiresAt: string; }
+export type PaySource = 'wallet' | { fundId: string };
+export interface Booking {
+  bookingId: string; code: string; optionId: string; outingId: string; itemId: string;
+  total: VND; payerId: UserId; source: PaySource;
+}
+
+export interface Fund {
+  id: string; name: string; ownerId: UserId; memberIds: UserId[];
+  target?: VND; balance: VND; open: boolean; outingId?: string;
+}
+export interface FundTx {
+  id: string; fundId: string; kind: 'contribute' | 'pay' | 'refund' | 'withdraw_request';
+  userId: UserId; amount: VND; memo: string; at: string; status?: 'pending' | 'approved';
+}
+
+export interface PaymentRequest {
+  requestId: string; outingId: string; from: UserId; to: UserId; amount: VND; memo: string;
+  status: 'pending' | 'paid' | 'overdue'; kind: 'debt' | 'refund'; txId?: string;
+}
+
+export interface AppNotification { id: string; userId: UserId; title: string; body: string; deepLink: string; at: string; read: boolean; }
+
+// ---- Chat ----
+
+export type CardKind = 'poll' | 'invite' | 'itinerary' | 'booking' | 'fund' | 'split' | 'recap';
+export type CardAction =
+  | { type: 'nav'; href: string }
+  | { type: 'say'; text: string }
+  | { type: 'invite' }
+  | { type: 'propose' }
+  | { type: 'lock' };
+export interface AgentCard {
+  kind: CardKind; title: string; body: string;
+  state: 'default' | 'awaiting' | 'confirmed' | 'failed';
+  primary?: { label: string; action: CardAction };
+  secondary?: { label: string; action: CardAction };
+}
+export interface ChatMsg {
+  id: string; role: 'agent' | 'user' | 'system'; text: string; at: string;
+  card?: AgentCard; streaming?: boolean; error?: boolean; retryText?: string;
+  /** Web pages an AI answer drew on. */
+  sources?: { title: string; url: string }[];
+}

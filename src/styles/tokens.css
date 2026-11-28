@@ -1,0 +1,49 @@
+/* Design tokens: spec section 2. Mirrored in tailwind.config.ts. */
+:root {
+  /* Brand */
+  /* [ASSUMPTION] Estimated from screenshots of the current MoMo app (hot pink ≈ #EB2F96),
+     darkened to #D42A87 so white text on it passes WCAG AA (4.7:1). Spec 2.1 started at #A50064. */
+  --color-primary:        #D42A87;
+  --color-primary-hover:  #B81F73;
+  --color-primary-soft:   #FDEAF4;
+  --color-primary-bright: #EB2F96; /* large fills only (QR button, hero gradients), never behind small text */
+  --color-primary-on:     #FFFFFF;
+
+  /* Neutrals */
+  --color-bg:             #F5F5F7;
+  --color-surface:        #FFFFFF;
+  --color-border:         #E6E6EB;
+  --color-divider:        #F0F0F3;
+  --color-text:           #1C1C1E;
+  --color-text-2:         #5C5C66;
+  --color-text-3:         #8E8E99;
+  --color-disabled:       #C7C7CF;
+
+  /* Semantic */
+  --color-success:        #1AAE5E;
+  --color-success-soft:   #E6F7EE;
+  --color-warning:        #F59E0B;
+  --color-warning-soft:   #FEF3E2;
+  --color-error:          #E5383B;
+  --color-error-soft:     #FDECEC;
+  --color-info:           #2F6FED;
+  --color-info-soft:      #EAF1FE;
+
+  /* Agent */
+  --color-agent-bubble:   #FFFFFF;
+  --color-user-bubble:    #D42A87;
+
+  /* Elevation */
+  --shadow-card:  0 1px 2px rgba(0,0,0,.06), 0 2px 8px rgba(0,0,0,.04);
+  --shadow-sheet: 0 -4px 24px rgba(0,0,0,.12);
+
+  /* Motion */
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 320ms;
+  --ease-standard: cubic-bezier(.2,.8,.2,1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; }
+}
