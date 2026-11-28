@@ -26,7 +26,7 @@ export function stepGuide(status: OutingStatus, missing: InfoKey[], hasPollPlace
       }
       return hasPollPlaces
         ? 'BƯỚC 2 – MỜI & MỞ BÌNH CHỌN. Đã đủ thông tin và đã có lựa chọn chỗ đi. Nhắc mời bạn bè (show_invite) và mở bình chọn giờ + chỗ (open_poll) khi người dùng muốn.'
-        : 'BƯỚC 2 – TÌM CHỖ & MỞ BÌNH CHỌN. Đã đủ thông tin. Nếu điểm đến không phải TP.HCM/Đà Lạt: web_search để tìm 2–4 chỗ đáng đi rồi set_poll_places. Sau đó mời bạn bè (show_invite) và open_poll.';
+        : 'BƯỚC 2 – TÌM CHỖ & MỞ BÌNH CHỌN. Đã đủ thông tin. Tự gợi ý chỗ, đừng hỏi người dùng muốn đi đâu cụ thể: nếu điểm đến không phải TP.HCM/Đà Lạt, gọi suggest_places (hoặc web_search) rồi set_poll_places ngay. Sau đó mời bạn bè (show_invite) và open_poll.';
     case 'voting':
       return 'BƯỚC 3 – BÌNH CHỌN. Cả nhóm đang vote giờ rảnh và chỗ đi. Dùng tally_votes; đủ 60% thì suggest_lock (người tạo kèo tự bấm chốt). Chưa lên lịch trình, chưa đặt vé.';
     case 'planned':

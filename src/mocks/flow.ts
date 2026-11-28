@@ -2,7 +2,7 @@
 // Money only moves in functions the UI calls after a tap on ConfirmSheet (spec 8.3 rule 1):
 // confirmBooking, contributeToFund, payExpenseFromFund, sendPaymentRequests (refunds), payRequest.
 import type {
-  AgentCard, Availability, ChatMsg, CardAction, Expense, ItineraryItem, Outing, OutingStatus, PaySource,
+  AgentCard, Availability, Category, ChatMsg, CardAction, Expense, ItineraryItem, Outing, OutingStatus, PaySource,
   PlaceVote, TimeSlot, UserId, VND, BookingOption,
 } from '@/domain/types';
 import { formatVND } from '@/domain/format';
@@ -460,6 +460,38 @@ const inviteCard = (o: Outing): AgentCard =>
     secondary: { label: 'Mở bình chọn', action: { type: 'propose' } },
   });
 
+
+/** Fills the poll with places for the destination: built-in for HCMC/Đà Lạt, otherwise /api/places (curated list or Wikivoyage). */
+async function autoSuggestPlaces(oid: string): Promise<{ count: number; sources: ChatMsg['sources'] }> {
+  const o = get().outings[oid];
+  if ((get().pollPlaces[oid] ?? []).length) return { count: get().pollPlaces[oid].length, sources: [] };
+  if (/đà lạt/i.test(o.city) || /tp\.?\s*hcm|sài gòn|hồ chí minh/i.test(o.city)) {
+    const ids = /đà lạt/i.test(o.city) ? ['dl-caudat', 'dl-langbiang', 'dl-tuyenlam'] : NEW_KEO_PLACES;
+    useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: ids } }));
+    return { count: ids.length, sources: [] };
+  }
+  const found = await tool(oid, `Đang tìm chỗ chơi ở ${o.city} trên internet…`, async () => {
+    try {
+      const res = await fetch(`/api/places?city=${encodeURIComponent(o.city)}`);
+      const data = (await res.json()) as { places?: { name: string; category: Category; estCostPerPerson: number; url?: string }[] };
+      return data.places ?? [];
+    } catch {
+      return [];
+    }
+  });
+  if (!found.length) return { count: 0, sources: [] };
+  const created = found.map((p) => ({ id: uid('web'), name: p.name, imageUrl: '', category: p.category, estCostPerPerson: p.estCostPerPerson }));
+  useKeo.setState((st) => ({
+    places: { ...st.places, ...Object.fromEntries(created.map((p) => [p.id, p])) },
+    pollPlaces: { ...st.pollPlaces, [oid]: created.map((p) => p.id) },
+  }));
+  const sources = found.filter((p) => p.url).map((p) => ({ title: `${p.name} (Wikivoyage)`, url: p.url! })).slice(0, 4);
+  return { count: created.length, sources };
+}
+
+const placeLine = (p: { name: string; estCostPerPerson: number }) =>
+  `• ${p.name}${p.estCostPerPerson ? ` · tham khảo ${formatVND(p.estCostPerPerson)}/người` : ''}`;
+
 async function intake(oid: string, text: string) {
   const o = get().outings[oid];
   const me = get().currentUserId;
@@ -501,13 +533,14 @@ async function intake(oid: string, text: string) {
     await agentSay(oid, `${known ? `Ok, mình ghi nhận: ${known}. ` : ''}Cho mình biết thêm ${missing.map((k) => INFO_LABEL[k]).join(', ')} nha.`);
     return;
   }
-  // Known places for the cities the script knows; elsewhere the AI looks them up on the internet.
-  const known = /đà lạt/i.test(next.city) ? ['dl-caudat', 'dl-langbiang', 'dl-tuyenlam'] : /tp\.?\s*hcm|sài gòn|hồ chí minh/i.test(next.city) ? NEW_KEO_PLACES : [];
-  if (!(get().pollPlaces[oid] ?? []).length) useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: known } }));
+  // Enough info: the assistant suggests places by itself (built-in, curated or from the web).
+  const { sources } = await autoSuggestPlaces(oid);
+  const opts = (get().pollPlaces[oid] ?? []).map((id) => get().places[id]).filter(Boolean);
   const others = next.memberIds.filter((m) => m !== me).map(nameOf).join(', ');
   await agentSay(oid,
-    `Đủ thông tin rồi: "${next.title}", ${next.memberIds.length} người (bạn và ${others}), tầm ${formatVND(next.budgetPerPerson)}/người, ${formatRange(next.dateRange.from, next.dateRange.to)}.\nGiờ mời hội bạn rồi mở bình chọn giờ & chỗ nha.`,
-    inviteCard(next));
+    `Đủ thông tin rồi: "${next.title}", ${next.memberIds.length} người (bạn và ${others}), tầm ${formatVND(next.budgetPerPerson)}/người, ${formatRange(next.dateRange.from, next.dateRange.to)}.` +
+      (opts.length ? `\nMình gợi ý vài chỗ đáng đi:\n${opts.map(placeLine).join('\n')}\nMời hội bạn rồi mở bình chọn nha.` : '\nGiờ mời hội bạn rồi mở bình chọn giờ & chỗ nha.'),
+    inviteCard(next), sources);
 }
 
 
@@ -519,21 +552,19 @@ export async function proposePoll(oid: string) {
     await agentSay(oid, `Trước khi mở bình chọn, cho mình biết ${missing.map((k) => INFO_LABEL[k]).join(', ')} nha.`);
     return;
   }
-  await tool(oid, 'Đang tìm chỗ phù hợp…', () => sleep(900));
-  if (!(get().pollPlaces[oid] ?? []).length) {
-    const defaults = /đà lạt/i.test(o.city) ? ['dl-caudat', 'dl-langbiang', 'dl-tuyenlam'] : /tp\.?\s*hcm|sài gòn|hồ chí minh/i.test(o.city) ? NEW_KEO_PLACES : [];
-    useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: defaults } }));
-  }
+  const { sources } = (get().pollPlaces[oid] ?? []).length
+    ? { sources: [] as ChatMsg['sources'] }
+    : await autoSuggestPlaces(oid);
   const opts = (get().pollPlaces[oid] ?? []).map((id) => get().places[id]).filter(Boolean);
   if (!opts.length) {
-    await agentSay(oid, `Mình chưa có gợi ý chỗ chơi ở ${o.city}. Bạn nhắn tên vài chỗ muốn đi, hoặc thử lại sau ít phút để mình tra cứu trên internet nha.`);
+    await agentSay(oid, `Mạng đang chập chờn nên mình chưa tìm được chỗ ở ${o.city}. Mình thử lại khi bạn nhắn "mở bình chọn" lần nữa nha.`);
     return;
   }
   patchOuting(oid, { status: 'voting' });
   markCards(oid, (a) => a.type === 'propose');
   await agentSay(oid,
-    `Mình đề xuất ${opts.length} lựa chọn hợp ngân sách và mở bình chọn giờ rảnh ${formatRange(o.dateRange.from, o.dateRange.to)}:\n${opts.map((p) => `• ${p.name} · dự kiến ${formatVND(p.estCostPerPerson)}/người`).join('\n')}`,
-    pollCard(o));
+    `Mình đề xuất ${opts.length} lựa chọn và mở bình chọn giờ rảnh ${formatRange(o.dateRange.from, o.dateRange.to)}:\n${opts.map(placeLine).join('\n')}`,
+    pollCard(o), sources);
   void simulateFriendsVoting(oid);
 }
 

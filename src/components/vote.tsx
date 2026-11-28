@@ -67,7 +67,7 @@ export function PollOption({ place, count, total, voters, selected, leading, loc
           {chosen && <span className="shrink-0 rounded-pill bg-success-soft px-2 text-micro text-success-ink">Đã chốt</span>}
         </span>
         <span className="block text-caption text-text-2">
-          Dự kiến {formatVND(place.estCostPerPerson)}/người{place.distanceKm ? ` · ${place.distanceKm} km` : ''}
+          {place.estCostPerPerson ? `Dự kiến ${formatVND(place.estCostPerPerson)}/người` : 'Chưa có giá dự kiến'}{place.distanceKm ? ` · ${place.distanceKm} km` : ''}
         </span>
         <span className="mt-2 flex items-center gap-2">
           <span className="h-1.5 flex-1 overflow-hidden rounded-pill bg-divider">

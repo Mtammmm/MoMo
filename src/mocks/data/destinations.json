@@ -1,0 +1,80 @@
+{
+  "_note": "Curated suggestions so the assistant always has ideas, even offline. Costs are rough per-person estimates for the activity only (tickets, food on site), in VND. Flights/hotels are booked through MoMo separately.",
+  "places": {
+    "Ba Lan": [
+      { "name": "Phố cổ Kraków & lâu đài Wawel", "category": "tour", "estCostPerPerson": 600000, "note": "Phố cổ di sản UNESCO, lâu đài hoàng gia bên sông Vistula" },
+      { "name": "Mỏ muối Wieliczka", "category": "tour", "estCostPerPerson": 1100000, "note": "Hầm mỏ muối 700 năm tuổi với nhà nguyện tạc bằng muối" },
+      { "name": "Phố cổ Warszawa", "category": "tour", "estCostPerPerson": 400000, "note": "Khu phố cổ được xây lại sau Thế chiến II, di sản UNESCO" },
+      { "name": "Gdańsk bên biển Baltic", "category": "tour", "estCostPerPerson": 500000, "note": "Thành phố cảng cổ với những dãy nhà nhiều màu" }
+    ],
+    "Nhật Bản": [
+      { "name": "Tokyo: Asakusa & Shibuya", "category": "tour", "estCostPerPerson": 800000, "note": "Chùa Sensō-ji và giao lộ đông nhất thế giới" },
+      { "name": "Kyoto: Fushimi Inari & Kiyomizu-dera", "category": "tour", "estCostPerPerson": 600000, "note": "Hàng nghìn cổng torii và chùa gỗ cổ" },
+      { "name": "Núi Phú Sĩ & hồ Kawaguchi", "category": "tour", "estCostPerPerson": 1500000, "note": "Tour ngày ngắm núi Phú Sĩ" }
+    ],
+    "Hàn Quốc": [
+      { "name": "Cung Gyeongbokgung & làng Bukchon", "category": "tour", "estCostPerPerson": 300000, "note": "Mặc hanbok vào cung miễn phí vé" },
+      { "name": "Đảo Nami", "category": "tour", "estCostPerPerson": 700000, "note": "Hàng cây nổi tiếng, đi trong ngày từ Seoul" },
+      { "name": "Busan: Haeundae & làng Gamcheon", "category": "tour", "estCostPerPerson": 500000, "note": "Biển và làng bích hoạ trên đồi" }
+    ],
+    "Thái Lan": [
+      { "name": "Bangkok: Cung điện Hoàng gia & chùa Wat Arun", "category": "tour", "estCostPerPerson": 600000, "note": "Biểu tượng của Bangkok bên sông Chao Phraya" },
+      { "name": "Chợ nổi Damnoen Saduak", "category": "tour", "estCostPerPerson": 700000, "note": "Tour nửa ngày từ Bangkok" },
+      { "name": "Pattaya & đảo Coral", "category": "tour", "estCostPerPerson": 900000, "note": "Tắm biển, lặn ngắm san hô" }
+    ],
+    "Singapore": [
+      { "name": "Gardens by the Bay", "category": "tour", "estCostPerPerson": 600000, "note": "Siêu cây và nhà kính Cloud Forest" },
+      { "name": "Sentosa & Universal Studios", "category": "tour", "estCostPerPerson": 1500000, "note": "Công viên chủ đề và bãi biển" },
+      { "name": "Marina Bay & phố Chinatown", "category": "tour", "estCostPerPerson": 300000, "note": "Dạo đêm, ăn ở hawker centre" }
+    ],
+    "Paris": [
+      { "name": "Tháp Eiffel", "category": "tour", "estCostPerPerson": 900000, "note": "Lên đỉnh tháp ngắm toàn cảnh Paris" },
+      { "name": "Bảo tàng Louvre", "category": "tour", "estCostPerPerson": 600000, "note": "Bảo tàng lớn nhất thế giới, có Mona Lisa" },
+      { "name": "Montmartre & nhà thờ Sacré-Cœur", "category": "tour", "estCostPerPerson": 200000, "note": "Khu nghệ sĩ trên đồi" }
+    ],
+    "Đà Lạt": [
+      { "name": "Săn mây Cầu Đất", "category": "tour", "estCostPerPerson": 450000, "note": "Đồi chè và biển mây lúc bình minh" },
+      { "name": "Langbiang & Thung lũng Vàng", "category": "tour", "estCostPerPerson": 380000, "note": "Leo núi hoặc đi xe jeep" },
+      { "name": "Hồ Tuyền Lâm & đồi chè", "category": "tour", "estCostPerPerson": 320000, "note": "Chèo SUP, cắm trại" }
+    ],
+    "Phú Quốc": [
+      { "name": "Cáp treo Hòn Thơm", "category": "tour", "estCostPerPerson": 650000, "note": "Cáp treo vượt biển dài nhất thế giới" },
+      { "name": "Tour 4 đảo An Thới", "category": "tour", "estCostPerPerson": 800000, "note": "Lặn ngắm san hô, tắm biển" },
+      { "name": "Chợ đêm & Sunset Town", "category": "food", "estCostPerPerson": 300000, "note": "Hải sản và hoàng hôn" }
+    ],
+    "Đà Nẵng": [
+      { "name": "Bà Nà Hills & Cầu Vàng", "category": "tour", "estCostPerPerson": 950000, "note": "Cáp treo và cây cầu bàn tay" },
+      { "name": "Ngũ Hành Sơn", "category": "tour", "estCostPerPerson": 100000, "note": "Núi đá vôi và chùa trong hang" },
+      { "name": "Biển Mỹ Khê & hải sản", "category": "food", "estCostPerPerson": 350000, "note": "Tắm biển, ăn tối hải sản" }
+    ],
+    "Hội An": [
+      { "name": "Phố cổ Hội An về đêm", "category": "tour", "estCostPerPerson": 150000, "note": "Đèn lồng, thả hoa đăng trên sông Hoài" },
+      { "name": "Rừng dừa Bảy Mẫu", "category": "tour", "estCostPerPerson": 200000, "note": "Đi thuyền thúng" },
+      { "name": "Cù Lao Chàm", "category": "tour", "estCostPerPerson": 650000, "note": "Lặn ngắm san hô trong ngày" }
+    ],
+    "Nha Trang": [
+      { "name": "VinWonders Nha Trang", "category": "tour", "estCostPerPerson": 900000, "note": "Công viên giải trí trên đảo" },
+      { "name": "Tour 3 đảo", "category": "tour", "estCostPerPerson": 450000, "note": "Lặn biển, ăn trưa trên thuyền" },
+      { "name": "Tháp Bà Ponagar & tắm bùn", "category": "tour", "estCostPerPerson": 350000, "note": "Di tích Chăm và khoáng nóng" }
+    ],
+    "Hà Nội": [
+      { "name": "Phố cổ & hồ Hoàn Kiếm", "category": "tour", "estCostPerPerson": 250000, "note": "Dạo phố, ăn phở, cà phê trứng" },
+      { "name": "Văn Miếu – Quốc Tử Giám", "category": "tour", "estCostPerPerson": 70000, "note": "Trường đại học đầu tiên của Việt Nam" },
+      { "name": "Lăng Bác & chùa Một Cột", "category": "tour", "estCostPerPerson": 50000, "note": "Quảng trường Ba Đình" }
+    ],
+    "Vũng Tàu": [
+      { "name": "Tượng Chúa Kitô & Bãi Sau", "category": "tour", "estCostPerPerson": 150000, "note": "Leo núi Nhỏ, tắm biển" },
+      { "name": "Hải sản Bến Đá", "category": "food", "estCostPerPerson": 350000, "note": "Bánh khọt, hải sản tươi" },
+      { "name": "Ngọn hải đăng Vũng Tàu", "category": "tour", "estCostPerPerson": 50000, "note": "Ngắm hoàng hôn trên núi" }
+    ],
+    "Sa Pa": [
+      { "name": "Fansipan bằng cáp treo", "category": "tour", "estCostPerPerson": 850000, "note": "Nóc nhà Đông Dương" },
+      { "name": "Bản Cát Cát", "category": "tour", "estCostPerPerson": 150000, "note": "Bản người H'Mông, thác nước" },
+      { "name": "Ruộng bậc thang Mường Hoa", "category": "tour", "estCostPerPerson": 200000, "note": "Trekking qua thung lũng" }
+    ]
+  },
+  "aliases": {
+    "Kraków": "Ba Lan", "Krakow": "Ba Lan", "Warszawa": "Ba Lan", "Nhật": "Nhật Bản", "Tokyo": "Nhật Bản", "Osaka": "Nhật Bản",
+    "Seoul": "Hàn Quốc", "Bangkok": "Thái Lan", "Sapa": "Sa Pa", "Pháp": "Paris"
+  }
+}

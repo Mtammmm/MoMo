@@ -5,6 +5,7 @@ import { computeSplit } from '@/domain/split';
 import { estPerPerson } from '@/domain/budget';
 import { parseAmount, parseDateRange } from '@/domain/parse';
 import { webSearch, type LlmTool, type WebSource } from '@/server/llm';
+import { suggestPlaces } from '@/server/places';
 import { AgentAction, type AgentRequest } from './schemas';
 import { INFO_LABEL, missingInfo } from '@/domain/steps';
 
@@ -18,6 +19,8 @@ export const TOOLS: LlmTool[] = [
     parameters: obj({ category: { type: 'string', enum: CATEGORIES }, maxPricePerPerson: { type: 'integer' } }, ['category']) },
   { name: 'tally_votes', description: 'Đếm phiếu bình chọn: ai đã vote, buổi và chỗ đang dẫn đầu, đã đủ 60% để chốt chưa.', parameters: obj() },
   { name: 'compute_split', description: 'Tính chia tiền bằng code (không tự tính): tổng chi, phần mỗi người, ai trả ai.', parameters: obj() },
+  { name: 'suggest_places', description: 'Lấy nhanh 3 chỗ đáng đi ở điểm đến của kèo (danh sách soạn sẵn hoặc Wikivoyage), kèm chi phí tham khảo nếu có. Dùng trước web_search khi cần gợi ý chỗ cho bình chọn.',
+    parameters: obj() },
   { name: 'web_search', description: 'Tra cứu internet (Google) cho thông tin ngoài dữ liệu MoMo: điểm đến, địa điểm, giá tham khảo, giờ mở cửa, thời tiết, visa… Kết quả chỉ là tham khảo, không đặt được trên MoMo.',
     parameters: obj({ query: { type: 'string', description: 'Câu tra cứu cụ thể, có tên nơi chốn' } }, ['query']) },
   { name: 'budget_check', description: 'Tổng dự kiến mỗi người của lịch trình so với ngân sách.', parameters: obj() },
@@ -94,6 +97,17 @@ export function makeExecutor(req: AgentRequest) {
           total: r.total, sharePerPerson: Object.fromEntries(Object.entries(r.shares).map(([k, v]) => [nameOf(k), v])),
           leftoverFundRefund: r.leftover, transfers: r.transfers.map((t) => ({ from: nameOf(t.from), to: nameOf(t.to), amount: t.amount })),
         };
+      }
+      case 'suggest_places': {
+        try {
+          const places = await suggestPlaces(city);
+          for (const p of places) if (p.url && !sources.some((x) => x.url === p.url)) sources.push({ title: `${p.name} (Wikivoyage)`, url: p.url });
+          return places.length
+            ? { ok: true, places: places.map((p) => ({ name: p.name, category: p.category, estCostPerPerson: p.estCostPerPerson, note: p.note })), note: 'Dùng set_poll_places với các chỗ này (estCostPerPerson = 0 nghĩa là chưa có giá).' }
+            : { ok: false, error: 'Không có gợi ý sẵn, thử web_search.' };
+        } catch {
+          return { ok: false, error: 'Không lấy được gợi ý, thử web_search.' };
+        }
       }
       case 'web_search': {
         const query = String(args.query ?? '').slice(0, 200);
