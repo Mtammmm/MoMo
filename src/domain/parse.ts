@@ -101,3 +101,30 @@ export function parseDateRange(text: string, today: string): { from: string; to:
   }
   return null;
 }
+
+/** Destinations recognised anywhere in a message, any casing. Short/ambiguous names (Anh, Mỹ, Ý, Đức) need "đi …". */
+const KNOWN_PLACES = [
+  'Đà Lạt', 'Hà Nội', 'Đà Nẵng', 'Phú Quốc', 'Nha Trang', 'Vũng Tàu', 'Sa Pa', 'Sapa', 'Hội An', 'Huế', 'Hạ Long',
+  'Quy Nhơn', 'Côn Đảo', 'Cần Thơ', 'Mũi Né', 'Phan Thiết', 'Ninh Bình', 'Hà Giang',
+  'Ba Lan', 'Nhật Bản', 'Hàn Quốc', 'Thái Lan', 'Singapore', 'Trung Quốc', 'Đài Loan', 'Hồng Kông', 'Bangkok', 'Seoul',
+  'Tokyo', 'Osaka', 'Paris', 'Bali', 'Kraków', 'Krakow', 'Warszawa', 'Châu Âu', 'Malaysia', 'Indonesia', 'Campuchia',
+  'Philippines', 'Dubai', 'Úc', 'Lào',
+].sort((a, b) => b.length - a.length);
+
+const HCM = /^(sài gòn|hồ chí minh|tp\.?\s*hcm|thành phố|quận)/i;
+
+/** "Ba Lan 2 người", "Đi Ba Lan", "tới Kraków", "đi Mỹ" → the place name (never HCMC). */
+export function detectDestination(text: string): string | undefined {
+  const t = text.normalize('NFC');
+  const lower = t.toLowerCase();
+  for (const place of KNOWN_PLACES) {
+    const re = new RegExp(`(?<![\\p{L}])${place.toLowerCase().replace(/\./g, '\\.')}(?![\\p{L}])`, 'u');
+    if (re.test(lower)) return place;
+  }
+  const m = t.match(/(?:^|[\s,.])(?:đi|tới|đến|qua|sang|ra|về)\s+((?:[A-ZĐÀ-Ỹ][\p{L}]*\s?){1,3})/iu);
+  const name = m?.[1]?.trim();
+  if (!name || HCM.test(name)) return undefined;
+  // The "i" flag lets lowercase words through: keep only capitalised words as a place name.
+  const words = name.split(/\s+/).filter((w) => /^[A-ZĐÀ-Ỹ]/u.test(w) && w !== w.toLowerCase());
+  return words.length ? words.join(' ') : undefined;
+}

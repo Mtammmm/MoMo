@@ -38,3 +38,19 @@ describe('parseDateRange', () => {
   it('returns null without a date', () => expect(parseDateRange('đi Ba Lan 2 người', today)).toBeNull());
   it('does not read money as a date', () => expect(parseDateRange('tầm 300k một người', today)).toBeNull());
 });
+
+import { detectDestination } from './parse';
+
+describe('detectDestination', () => {
+  it.each([
+    ['Ba Lan 2 người 60tr', 'Ba Lan'],
+    ['Đi Ba Lan', 'Ba Lan'],
+    ['rủ bạn đi ba lan', 'Ba Lan'],
+    ['cuối tuần đi Đà Lạt nha', 'Đà Lạt'],
+    ['tới Kraków tháng 12', 'Kraków'],
+    ['đi Mỹ 5 người', 'Mỹ'],
+    ['Đi Sài Gòn chơi', undefined],
+    ['đi xem phim rồi ăn lẩu', undefined],
+    ['anh em mình đi ăn', undefined],
+  ])('%s → %s', (text, want) => expect(detectDestination(text)).toBe(want));
+});

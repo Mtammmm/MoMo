@@ -8,7 +8,7 @@ import type {
 import { formatVND } from '@/domain/format';
 import { estPerPerson, expenseCategoryOf } from '@/domain/budget';
 import { computeSplit, FUND_ID, type SplitResult } from '@/domain/split';
-import { guessExpenseCategory, parseAmount, parseDateRange, parseExpenseMessage } from '@/domain/parse';
+import { detectDestination, guessExpenseCategory, parseAmount, parseDateRange, parseExpenseMessage } from '@/domain/parse';
 import { addMinutes, daysBetween, formatDate, formatRange, nowISO, PART_LABEL, sleep, uid } from '@/lib/util';
 import { t } from '@/i18n/vi';
 import { nameOf, patchOuting, pushChat, removeChat, updateChat, useKeo, type KeoState } from '@/store/keo';
@@ -435,7 +435,7 @@ async function scriptedAgent(oid: string, text: string) {
     case 'draft': return intake(oid, text);
     case 'inviting':
       if (/bình chọn|vote|mở/.test(lower)) return proposePoll(oid);
-      if (/\d|đi\s+[A-ZĐÀ-Ỹ]/u.test(text)) return intake(oid, text); // more details: record them
+      if (/\d/.test(text) || detectDestination(text)) return intake(oid, text); // more details: record them
       return agentSay(oid, 'Mời đủ người rồi thì bấm "Mở bình chọn" nha. Mình sẽ đề xuất giờ và chỗ.', inviteCard(o));
     case 'voting': return tallyReply(oid);
     case 'planned':
@@ -510,13 +510,6 @@ async function intake(oid: string, text: string) {
     inviteCard(next));
 }
 
-/** "đi Ba Lan", "tới Đà Lạt" → the capitalised place name, unless it is HCMC. */
-function detectDestination(text: string): string | undefined {
-  const m = text.normalize('NFC').match(/(?:đi|tới|đến|qua|sang|ra)\s+((?:[A-ZĐÀ-Ỹ][\p{L}]*\s?){1,3})/u);
-  const name = m?.[1]?.trim();
-  if (!name || /^(Sài Gòn|Hồ Chí Minh|Tp|TP|Quận)/.test(name)) return undefined;
-  return name;
-}
 
 export async function proposePoll(oid: string) {
   const o = get().outings[oid];
