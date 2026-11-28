@@ -3,7 +3,7 @@ import type { Category } from '@/domain/types';
 import { catalog } from '@/mocks/catalog';
 import { computeSplit } from '@/domain/split';
 import { estPerPerson } from '@/domain/budget';
-import { parseAmount } from '@/domain/parse';
+import { parseAmount, parseDateRange } from '@/domain/parse';
 import { webSearch, type LlmTool, type WebSource } from '@/server/llm';
 import { AgentAction, type AgentRequest } from './schemas';
 import { INFO_LABEL, missingInfo } from '@/domain/steps';
@@ -116,6 +116,18 @@ export function makeExecutor(req: AgentRequest) {
 
     // ---- actions: validate, then queue ----
     let raw: Record<string, unknown> = { type: name, ...args };
+    if (name === 'update_outing') {
+      // Values the app filled in as defaults are not facts the user gave (spec 6: never assume).
+      const msg = req.message.toLowerCase();
+      const saidMoney = /\d\s*(k|tr|triệu|nghìn|ngàn|đ|vnd)|\d{4,}/.test(msg);
+      const c = req.outing.confirmed;
+      if (!c.budget && !saidMoney) delete raw.budgetPerPerson;
+      if (!c.dates && args.dateFrom === req.outing.dateRange.from && args.dateTo === req.outing.dateRange.to && !parseDateRange(req.message, new Date().toISOString().slice(0, 10))) {
+        delete raw.dateFrom;
+        delete raw.dateTo;
+      }
+      if (!c.members && args.memberCount === req.members.length && !/\d/.test(msg)) delete raw.memberCount;
+    }
     if (name === 'add_expense') {
       const amount = parseAmount(String(args.amountText ?? ''));
       if (!amount) return { ok: false, error: 'Không đọc được số tiền. Hỏi lại người dùng.' };
@@ -129,7 +141,7 @@ export function makeExecutor(req: AgentRequest) {
     if (parsed.data.type === 'suggest_lock' && req.me !== o.organiserId) return { ok: false, error: 'Chỉ người tạo kèo mới chốt được.' };
     // Step gates (spec 4.2): no searching for poll places or opening the poll before the basics are known.
     const a = parsed.data;
-    if (a.type === 'set_poll_places' || a.type === 'open_poll') {
+    if (a.type === 'set_poll_places' || a.type === 'open_poll' || a.type === 'show_invite') {
       const missing = missingInfo(confirmed);
       if (missing.length) {
         return { ok: false, error: `Chưa làm được: còn thiếu ${missing.map((k) => INFO_LABEL[k]).join(', ')}. Hỏi người dùng trước.` };

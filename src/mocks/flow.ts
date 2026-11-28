@@ -363,6 +363,7 @@ async function applyAgentResponse(oid: string, resp: AgentResponse) {
     else if (a.type === 'show_card' && !attached) attached = cardForScreen(o, a.screen);
   }
   if (!attached && placesChanged && o.status === 'voting') attached = pollCard(o);
+  if (attached?.kind === 'invite' && missingInfo(o.confirmed).length) attached = undefined; // ask first, invite later
   if (!attached && o.status === 'inviting' && resp.actions.some((a) => a.type === 'update_outing' || a.type === 'set_poll_places')) attached = inviteCard(o);
   await agentSay(oid, resp.reply, attached, resp.sources);
 
@@ -434,6 +435,7 @@ async function scriptedAgent(oid: string, text: string) {
     case 'draft': return intake(oid, text);
     case 'inviting':
       if (/bình chọn|vote|mở/.test(lower)) return proposePoll(oid);
+      if (/\d|đi\s+[A-ZĐÀ-Ỹ]/u.test(text)) return intake(oid, text); // more details: record them
       return agentSay(oid, 'Mời đủ người rồi thì bấm "Mở bình chọn" nha. Mình sẽ đề xuất giờ và chỗ.', inviteCard(o));
     case 'voting': return tallyReply(oid);
     case 'planned':
@@ -679,7 +681,7 @@ export function draftItinerary(o: Outing): ItineraryItem[] {
     out.push(item({ day: days[0], start: '06:00', title: `Vé máy bay khứ hồi TP.HCM ⇄ ${o.city}`, category: 'flight', estCostPerPerson: catalog('flight', o.city)[0].pricePerPerson, bookable: true }));
   }
   if (away && days.length > 1) {
-    out.push(item({ day: days[0], start: '14:00', title: `Nhận phòng ở ${o.city}`, category: 'hotel', estCostPerPerson: 0, bookable: momoCanBook('hotel', o.city) }));
+    out.push(item({ day: days[0], start: '14:00', title: momoCanBook('hotel', o.city) ? `Nhận phòng ở ${o.city}` : `Chỗ ở tại ${o.city} (MoMo chưa có khách sạn ở đây)`, category: 'hotel', estCostPerPerson: 0, bookable: momoCanBook('hotel', o.city) }));
   }
   out.push(item({
     day, start: away && day === days[0] ? '16:00' : start, title: place?.name ?? 'Hoạt động chính', category: place?.category ?? 'other', placeId: place?.id,
