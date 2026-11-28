@@ -20,6 +20,7 @@ export const AgentRequest = z.object({
     dateRange: z.object({ from: z.string(), to: z.string() }),
     preferences: z.array(z.string()),
     locked: z.string().optional(),
+    confirmed: z.object({ destination: z.boolean(), members: z.boolean(), budget: z.boolean(), dates: z.boolean() }).partial().default({}),
     itinerary: z.array(z.object({
       day: z.string(), start: z.string(), title: z.string(), category, estCostPerPerson: vnd, bookable: z.boolean(), booked: z.boolean(),
     })),

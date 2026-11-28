@@ -6,6 +6,7 @@ import { estPerPerson } from '@/domain/budget';
 import { parseAmount } from '@/domain/parse';
 import { webSearch, type LlmTool, type WebSource } from '@/server/llm';
 import { AgentAction, type AgentRequest } from './schemas';
+import { INFO_LABEL, missingInfo } from '@/domain/steps';
 
 const CATEGORIES: Category[] = ['cinema', 'food', 'cafe', 'tour', 'flight', 'bus', 'hotel', 'other'];
 const obj = (properties: Record<string, unknown> = {}, required: string[] = []) => ({ type: 'object', properties, required });
@@ -53,6 +54,10 @@ const ACTION_STATUS: Partial<Record<AgentAction['type'], AgentRequest['outing'][
 export function makeExecutor(req: AgentRequest) {
   const actions: AgentAction[] = [];
   const sources: WebSource[] = [];
+  // Basics confirmed so far, including what update_outing records earlier in this same turn.
+  const confirmed = { ...req.outing.confirmed };
+  let city = req.outing.city;
+  let hasPlaces = req.pollPlaces.length > 0;
   const o = req.outing;
   const memberIds = new Set(req.members.map((m) => m.id));
 
@@ -122,8 +127,32 @@ export function makeExecutor(req: AgentRequest) {
     const allowed = ACTION_STATUS[parsed.data.type];
     if (allowed && !allowed.includes(o.status)) return { ok: false, error: `Không làm được ở bước "${o.status}".` };
     if (parsed.data.type === 'suggest_lock' && req.me !== o.organiserId) return { ok: false, error: 'Chỉ người tạo kèo mới chốt được.' };
-    if (actions.some((a) => a.type === parsed.data.type && a.type !== 'add_expense')) return { ok: true, note: 'Đã ghi nhận trước đó.' };
-    actions.push(parsed.data);
+    // Step gates (spec 4.2): no searching for poll places or opening the poll before the basics are known.
+    const a = parsed.data;
+    if (a.type === 'set_poll_places' || a.type === 'open_poll') {
+      const missing = missingInfo(confirmed);
+      if (missing.length) {
+        return { ok: false, error: `Chưa làm được: còn thiếu ${missing.map((k) => INFO_LABEL[k]).join(', ')}. Hỏi người dùng trước.` };
+      }
+    }
+    if (a.type === 'open_poll' && !hasPlaces && !/tp\.?\s*hcm|hồ chí minh|sài gòn|đà lạt/i.test(city)) {
+      return { ok: false, error: 'Chưa có lựa chọn chỗ đi cho điểm đến này. Dùng web_search rồi set_poll_places trước.' };
+    }
+    if (a.type === 'update_outing') {
+      if (a.city) { confirmed.destination = true; city = a.city; }
+      if (a.memberCount) confirmed.members = true;
+      if (a.budgetPerPerson) confirmed.budget = true;
+      if (a.dateFrom) confirmed.dates = true;
+      const merged = actions.find((x) => x.type === 'update_outing');
+      if (merged) { Object.assign(merged, a); return { ok: true, note: 'Đã gộp vào cập nhật trước.' }; }
+    }
+    if (a.type === 'set_poll_places') hasPlaces = true;
+    if (actions.some((x) => x.type === a.type && a.type !== 'add_expense')) return { ok: true, note: 'Đã ghi nhận trước đó.' };
+    actions.push(a);
+    if (a.type === 'update_outing') {
+      const missing = missingInfo(confirmed);
+      return { ok: true, stillMissing: missing.map((k) => INFO_LABEL[k]), note: missing.length ? 'Hỏi người dùng phần còn thiếu.' : 'Đã đủ thông tin: có thể sang bước tìm chỗ & mời bạn.' };
+    }
     return { ok: true, note: 'App sẽ thực hiện ngay sau câu trả lời của bạn.' };
   }
 

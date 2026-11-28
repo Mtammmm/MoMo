@@ -8,13 +8,14 @@ import type {
 import { formatVND } from '@/domain/format';
 import { estPerPerson, expenseCategoryOf } from '@/domain/budget';
 import { computeSplit, FUND_ID, type SplitResult } from '@/domain/split';
-import { guessExpenseCategory, parseAmount, parseExpenseMessage } from '@/domain/parse';
+import { guessExpenseCategory, parseAmount, parseDateRange, parseExpenseMessage } from '@/domain/parse';
 import { addMinutes, daysBetween, formatDate, formatRange, nowISO, PART_LABEL, sleep, uid } from '@/lib/util';
 import { t } from '@/i18n/vi';
 import { nameOf, patchOuting, pushChat, removeChat, updateChat, useKeo, type KeoState } from '@/store/keo';
 import { NEW_KEO_PLACES } from './seed';
 import { contributionsOf } from './fundCore';
 import { catalog, momoCanBook } from './catalog';
+import { INFO_LABEL, missingInfo } from '@/domain/steps';
 import { bookingService, groupFundService, notificationService, transferService } from './services';
 import { AgentResponse, type AgentAction, type AgentRequest } from '@/server/agent/schemas';
 
@@ -147,7 +148,7 @@ const recapCard = (o: Outing): AgentCard => {
 
 export function quickRepliesFor(o: Outing): string[] {
   switch (o.status) {
-    case 'draft': return ['Xem phim rồi ăn lẩu, 4 người, 300k/người', 'Cà phê cuối tuần, 5 người, tầm 100k'];
+    case 'draft': return ['Đi Đà Lạt 4 người, 2 triệu/người, 27–29/12', 'Xem phim rồi ăn lẩu, 4 người, 300k, cuối tuần này'];
     case 'inviting': return ['Mở bình chọn'];
     case 'voting': return ['Ai chưa vote?', 'Chốt kèo'];
     case 'planned': return ['Rẻ hơn', 'Thêm quán cà phê', 'Đổi ngày'];
@@ -174,10 +175,11 @@ export function startNewKeo(memberIds?: UserId[]): string {
     budgetPerPerson: 300_000, city: 'TP.HCM',
     dateRange: { from: '2026-12-05', to: '2026-12-06' },
     preferences: [], itinerary: [], expenses: [], createdAt: nowISO(),
+    confirmed: memberIds ? { members: true } : {},
   };
   useKeo.setState((st) => ({
     outings: { ...st.outings, [id]: outing },
-    pollPlaces: { ...st.pollPlaces, [id]: NEW_KEO_PLACES },
+    pollPlaces: { ...st.pollPlaces, [id]: [] },
     chats: { ...st.chats, [id]: [{ id: uid('m'), role: 'agent', text: t('agent.greeting', { name: nameOf(me) }), at: nowISO() }] },
   }));
   return id;
@@ -235,6 +237,7 @@ function buildAgentRequest(oid: string, message: string): AgentRequest {
       id: o.id, title: o.title, status: o.status, organiserId: o.organiserId, budgetPerPerson: o.budgetPerPerson,
       city: o.city, dateRange: o.dateRange, preferences: o.preferences,
       locked: o.lockedSlot ? `${slotLabel(o.lockedSlot)} tại ${lockedPlace?.name ?? ''}` : undefined,
+      confirmed: o.confirmed ?? {},
       itinerary: o.itinerary.map((i) => ({ day: i.day, start: i.start, title: i.title, category: i.category, estCostPerPerson: i.estCostPerPerson, bookable: i.bookable, booked: Boolean(i.bookingId) })),
       expenses: o.expenses.map((e) => ({ label: e.label, amount: e.amount, paidBy: e.paidBy, sharedBy: e.sharedBy })),
     },
@@ -311,8 +314,19 @@ function applyOutingUpdate(oid: string, a: Extract<AgentAction, { type: 'update_
     ...(a.preferences ? { preferences: a.preferences } : {}),
     dateRange: { from, to },
     memberIds,
-    status: o.status === 'draft' ? 'inviting' : o.status,
   });
+  const confirmed = {
+    ...o.confirmed,
+    ...(a.city ? { destination: true } : {}),
+    ...(a.memberCount ? { members: true } : {}),
+    ...(a.budgetPerPerson ? { budget: true } : {}),
+    ...(a.dateFrom ? { dates: true } : {}),
+  };
+  // Leave the intake step only once all four basics are known.
+  patchOuting(oid, { confirmed, status: o.status === 'draft' && !missingInfo(confirmed).length ? 'inviting' : get().outings[oid].status });
+  if (a.city && a.city !== o.city && !atLeast(o, 'planned')) {
+    useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: [] }, votes: st.votes.filter((v) => v.outingId !== oid) }));
+  }
   if (datesChanged) {
     // Old availability no longer matches the dates: everyone picks again.
     useKeo.setState((s) => ({ availability: s.availability.filter((x) => x.outingId !== oid) }));
@@ -349,6 +363,7 @@ async function applyAgentResponse(oid: string, resp: AgentResponse) {
     else if (a.type === 'show_card' && !attached) attached = cardForScreen(o, a.screen);
   }
   if (!attached && placesChanged && o.status === 'voting') attached = pollCard(o);
+  if (!attached && o.status === 'inviting' && resp.actions.some((a) => a.type === 'update_outing' || a.type === 'set_poll_places')) attached = inviteCard(o);
   await agentSay(oid, resp.reply, attached, resp.sources);
 
   for (const a of resp.actions) {
@@ -447,29 +462,49 @@ async function intake(oid: string, text: string) {
   const o = get().outings[oid];
   const me = get().currentUserId;
   const lower = text.normalize('NFC').toLowerCase();
-  const budgetToken = lower.match(/(\d+(?:[.,]\d+)?\s*(?:tr|triệu|k|nghìn|ngàn)\s*\d*)/);
-  const budget = (budgetToken && parseAmount(budgetToken[1])) || o.budgetPerPerson;
+  const confirmed = { ...o.confirmed };
+  const patch: Partial<Outing> = {};
+
+  const city = detectDestination(text);
+  const activity = guessTitle(lower);
+  if (city) { patch.city = city; patch.title = `Đi ${city}`; confirmed.destination = true; }
+  else if (activity !== 'Kèo cuối tuần') { patch.city = 'TP.HCM'; patch.title = activity; confirmed.destination = true; }
+
   const count = lower.match(/(\d+)\s*(?:người|đứa|bạn|mạng)/);
-  let members = o.memberIds;
   if (count) {
     const n = Math.min(Math.max(Number(count[1]), 2), MEMBER_POOL.length);
-    members = [me, ...MEMBER_POOL.filter((u) => u !== me)].slice(0, n);
+    patch.memberIds = [me, ...MEMBER_POOL.filter((u) => u !== me)].slice(0, n);
+    confirmed.members = true;
   }
-  const preferences = [/chay/.test(lower) && 'ăn chay', /khuya/.test(lower) && 'không đi khuya'].filter(Boolean) as string[];
-  const city = detectDestination(text);
-  const title = city ? `Đi ${city}` : guessTitle(lower);
+  const budgetToken = lower.match(/(\d+(?:[.,]\d+)?\s*(?:tr|triệu|k|nghìn|ngàn)\s*\d*)/);
+  const budget = budgetToken && parseAmount(budgetToken[1]);
+  if (budget) { patch.budgetPerPerson = budget; confirmed.budget = true; }
+  const dates = parseDateRange(text, nowISO().slice(0, 10));
+  if (dates) { patch.dateRange = dates; confirmed.dates = true; }
+  const prefs = [/chay/.test(lower) && 'ăn chay', /khuya/.test(lower) && 'không đi khuya'].filter(Boolean) as string[];
+  if (prefs.length) patch.preferences = prefs;
 
-  await tool(oid, 'Đang ghi nhận thông tin kèo…', () => sleep(700));
-  patchOuting(oid, { title, budgetPerPerson: budget, memberIds: members, preferences, status: 'inviting', ...(city ? { city } : {}) });
-  if (city) {
-    // Script has no places for this destination: never fall back to HCMC venues.
-    const known = city === 'Đà Lạt' ? ['dl-caudat', 'dl-langbiang', 'dl-tuyenlam'] : [];
-    useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: known } }));
-  }
-  const others = members.filter((m) => m !== me).map(nameOf).join(', ');
+  await tool(oid, 'Đang ghi nhận thông tin kèo…', () => sleep(600));
+  const missing = missingInfo(confirmed);
+  patchOuting(oid, { ...patch, confirmed, status: missing.length ? 'draft' : 'inviting' });
   const next = get().outings[oid];
+
+  if (missing.length) {
+    const known = [
+      confirmed.destination && `"${next.title}"`,
+      confirmed.members && `${next.memberIds.length} người`,
+      confirmed.budget && `tầm ${formatVND(next.budgetPerPerson)}/người`,
+      confirmed.dates && formatRange(next.dateRange.from, next.dateRange.to),
+    ].filter(Boolean).join(', ');
+    await agentSay(oid, `${known ? `Ok, mình ghi nhận: ${known}. ` : ''}Cho mình biết thêm ${missing.map((k) => INFO_LABEL[k]).join(', ')} nha.`);
+    return;
+  }
+  // Known places for the cities the script knows; elsewhere the AI looks them up on the internet.
+  const known = /đà lạt/i.test(next.city) ? ['dl-caudat', 'dl-langbiang', 'dl-tuyenlam'] : /tp\.?\s*hcm|sài gòn|hồ chí minh/i.test(next.city) ? NEW_KEO_PLACES : [];
+  if (!(get().pollPlaces[oid] ?? []).length) useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: known } }));
+  const others = next.memberIds.filter((m) => m !== me).map(nameOf).join(', ');
   await agentSay(oid,
-    `Ok! Mình ghi nhận: "${title}", ${members.length} người (bạn và ${others}), tầm ${formatVND(budget)}/người, ${formatRange(next.dateRange.from, next.dateRange.to)}.\nGiờ mời hội bạn vào vote nha.`,
+    `Đủ thông tin rồi: "${next.title}", ${next.memberIds.length} người (bạn và ${others}), tầm ${formatVND(next.budgetPerPerson)}/người, ${formatRange(next.dateRange.from, next.dateRange.to)}.\nGiờ mời hội bạn rồi mở bình chọn giờ & chỗ nha.`,
     inviteCard(next));
 }
 
@@ -484,7 +519,16 @@ function detectDestination(text: string): string | undefined {
 export async function proposePoll(oid: string) {
   const o = get().outings[oid];
   if (!o || atLeast(o, 'voting')) return;
+  const missing = missingInfo(o.confirmed);
+  if (missing.length) {
+    await agentSay(oid, `Trước khi mở bình chọn, cho mình biết ${missing.map((k) => INFO_LABEL[k]).join(', ')} nha.`);
+    return;
+  }
   await tool(oid, 'Đang tìm chỗ phù hợp…', () => sleep(900));
+  if (!(get().pollPlaces[oid] ?? []).length) {
+    const defaults = /đà lạt/i.test(o.city) ? ['dl-caudat', 'dl-langbiang', 'dl-tuyenlam'] : /tp\.?\s*hcm|sài gòn|hồ chí minh/i.test(o.city) ? NEW_KEO_PLACES : [];
+    useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: defaults } }));
+  }
   const opts = (get().pollPlaces[oid] ?? []).map((id) => get().places[id]).filter(Boolean);
   if (!opts.length) {
     await agentSay(oid, `Mình chưa có gợi ý chỗ chơi ở ${o.city}. Bạn nhắn tên vài chỗ muốn đi, hoặc thử lại sau ít phút để mình tra cứu trên internet nha.`);
