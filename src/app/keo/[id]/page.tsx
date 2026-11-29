@@ -3,6 +3,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import type { CardAction } from '@/domain/types';
 import { useKeo } from '@/store/keo';
+import { appScroller } from '@/lib/screen';
 import { errorMessage } from '@/mocks/errors';
 import {
   atLeast, cancelKeo, lockPlan, proposePoll, quickRepliesFor, renameKeo, retryAgent, sendUserMessage,
@@ -36,7 +37,9 @@ export default function KeoChatPage() {
   const messages = chat ?? [];
   const last = messages[messages.length - 1];
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' });
+    const el = appScroller();
+    if (el) el.scrollTo({ top: el.scrollHeight });
+    else endRef.current?.scrollIntoView({ block: 'end' });
   }, [messages.length, last?.text, last?.card]);
 
   useEffect(() => {

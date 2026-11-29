@@ -1,6 +1,6 @@
 'use client';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { t } from '@/i18n/vi';
 
 const DEVICE_H = 844 + 2 * 12; // screen + bezel
@@ -49,7 +49,8 @@ export function PhoneFrame({ children }: { children: ReactNode }) {
   }, []);
 
   // New screen → start at the top (the window no longer scrolls, the phone screen does).
-  useEffect(() => {
+  // Layout effect: runs before the page's own effects, so the chat can still scroll to its last message.
+  useLayoutEffect(() => {
     document.getElementById('app-scroll')?.scrollTo({ top: 0 });
   }, [pathname]);
 

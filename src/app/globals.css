@@ -126,7 +126,7 @@ body {
     color: var(--color-text);
     background: var(--status-bg, transparent);
     position: relative;
-    z-index: 80;
+    z-index: 35; /* below sheet overlays (z-40), so dimming covers it like on iOS */
   }
   .device-island {
     display: block;
@@ -153,7 +153,7 @@ body {
     z-index: 90;
     pointer-events: none;
   }
-  .device-btn { display: block; position: absolute; width: 4px; border-radius: 2px; background: #2c2c30; box-shadow: inset 0 0 0 1px #4a4a50; }
+  .device-btn { display: block; position: absolute; width: 4px; border-radius: 2px; background: #3b3b41; box-shadow: inset 0 0 0 1px #5c5c64; }
   .device-btn-action { left: -5px; top: 150px; height: 34px; }
   .device-btn-vol-up { left: -5px; top: 210px; height: 62px; }
   .device-btn-vol-down { left: -5px; top: 286px; height: 62px; }
