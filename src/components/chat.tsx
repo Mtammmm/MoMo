@@ -7,7 +7,7 @@ import { Mic, Send } from './icons';
 import { toast } from './Toast';
 
 const KIND_ICON: Record<AgentCard['kind'], string> = {
-  poll: '🗳️', invite: '💌', itinerary: '🗺️', booking: '🎟️', fund: '💰', split: '🧮', recap: '🎉',
+  poll: '🗳️', invite: '💌', itinerary: '🗺️', booking: '🎟️', fund: '💰', split: '🧮', recap: '🎉', transport: '✈️', hotel: '🏨',
 };
 
 function TypingDots() {

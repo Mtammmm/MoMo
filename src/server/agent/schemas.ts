@@ -2,7 +2,7 @@
 import { z } from 'zod';
 
 const vnd = z.number().int().nonnegative();
-const category = z.enum(['cinema', 'food', 'cafe', 'tour', 'flight', 'bus', 'hotel', 'other']);
+const category = z.enum(['cinema', 'food', 'cafe', 'tour', 'flight', 'bus', 'train', 'hotel', 'other']);
 const status = z.enum(['draft', 'inviting', 'voting', 'planned', 'booked', 'funding', 'ongoing', 'settling', 'done', 'cancelled']);
 
 /** What the browser sends: a snapshot of the outing (the store lives in the browser in this prototype). */

@@ -27,6 +27,7 @@ export function expenseCategoryOf(c: Category): ExpenseCategory {
     case 'tour':
       return 've';
     case 'bus':
+    case 'train':
     case 'flight':
       return 'di_chuyen';
     default:

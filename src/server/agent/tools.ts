@@ -9,7 +9,7 @@ import { suggestPlaces } from '@/server/places';
 import { AgentAction, type AgentRequest } from './schemas';
 import { INFO_LABEL, missingInfo } from '@/domain/steps';
 
-const CATEGORIES: Category[] = ['cinema', 'food', 'cafe', 'tour', 'flight', 'bus', 'hotel', 'other'];
+const CATEGORIES: Category[] = ['cinema', 'food', 'cafe', 'tour', 'flight', 'bus', 'train', 'hotel', 'other'];
 const obj = (properties: Record<string, unknown> = {}, required: string[] = []) => ({ type: 'object', properties, required });
 
 /** Tools the model sees (spec 8.2). None of them completes a payment. */

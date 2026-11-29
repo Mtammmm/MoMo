@@ -228,7 +228,7 @@ export function MoneyRow({ user, label, amount, pill, note, action }: {
 // ---------- misc ----------
 
 export const CATEGORY_ICON: Record<Category, string> = {
-  cinema: '🎬', food: '🍲', cafe: '☕', tour: '🏞️', flight: '✈️', bus: '🚌', hotel: '🏡', other: '📍',
+  cinema: '🎬', food: '🍲', cafe: '☕', tour: '🏞️', flight: '✈️', bus: '🚌', train: '🚆', hotel: '🏨', other: '📍',
 };
 
 export const CATEGORY_BG: Record<Category, string> = {
@@ -238,6 +238,7 @@ export const CATEGORY_BG: Record<Category, string> = {
   tour: 'linear-gradient(135deg,#DFF5E8,#BDE8CF)',
   flight: 'linear-gradient(135deg,#E3EEFF,#C5DAFF)',
   bus: 'linear-gradient(135deg,#E3EEFF,#C5DAFF)',
+  train: 'linear-gradient(135deg,#E3F6EC,#C2EBD5)',
   hotel: 'linear-gradient(135deg,#ECE6FF,#D6CCFF)',
   other: 'linear-gradient(135deg,#F0F0F3,#E0E0E6)',
 };

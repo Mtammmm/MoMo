@@ -21,7 +21,13 @@ export interface Outing {
   createdAt: string;
   /** Which basics the organiser actually told us (spec K02 intake). Missing ones are asked, never assumed. */
   confirmed?: Partial<Record<InfoKey, boolean>>;
+  /** Planning picks, in order: transport, then where to stay (spec flow: budget + dates → transport → hotel → places). */
+  choices?: { transport?: ChosenOption; hotel?: ChosenOption };
 }
+
+/** optionId 'self' = tự túc (not booked through MoMo). */
+export interface ChosenOption { optionId: string; title: string; category: Category; pricePerPerson: VND; time?: string; }
+export type PlanSlot = 'transport' | 'hotel';
 
 export type InfoKey = 'destination' | 'members' | 'budget' | 'dates';
 
@@ -30,12 +36,14 @@ export interface Availability { outingId: string; userId: UserId; slots: TimeSlo
 export interface PlaceOption { id: string; name: string; imageUrl: string; category: Category; estCostPerPerson: VND; distanceKm?: number; }
 export interface PlaceVote { outingId: string; userId: UserId; placeId: string; }
 
-export type Category = 'cinema' | 'food' | 'cafe' | 'tour' | 'flight' | 'bus' | 'hotel' | 'other';
+export type Category = 'cinema' | 'food' | 'cafe' | 'tour' | 'flight' | 'bus' | 'train' | 'hotel' | 'other';
 
 export interface ItineraryItem {
   id: string; day: string; start: string; end?: string;
   title: string; category: Category; placeId?: string;
   estCostPerPerson: VND; bookable: boolean; bookingId?: string;
+  /** The MoMo option the organiser picked while planning (booked later on the Đặt chỗ screen). */
+  optionId?: string;
 }
 
 /** Recap buckets (spec K09). Not in the spec's Expense type; optional so the spec shape still fits. */
@@ -77,18 +85,22 @@ export interface AppNotification { id: string; userId: UserId; title: string; bo
 
 // ---- Chat ----
 
-export type CardKind = 'poll' | 'invite' | 'itinerary' | 'booking' | 'fund' | 'split' | 'recap';
+export type CardKind = 'poll' | 'invite' | 'itinerary' | 'booking' | 'fund' | 'split' | 'recap' | 'transport' | 'hotel';
 export type CardAction =
   | { type: 'nav'; href: string }
   | { type: 'say'; text: string }
   | { type: 'invite' }
   | { type: 'propose' }
-  | { type: 'lock' };
+  | { type: 'lock' }
+  | { type: 'choose'; slot: PlanSlot; optionId: string };
 export interface AgentCard {
   kind: CardKind; title: string; body: string;
   state: 'default' | 'awaiting' | 'confirmed' | 'failed';
   primary?: { label: string; action: CardAction };
   secondary?: { label: string; action: CardAction };
+  /** Choice cards (transport / hotel): one row per option. */
+  options?: { id: string; title: string; detail: string; price?: VND; badge?: string; action: CardAction }[];
+  chosenId?: string;
 }
 export interface ChatMsg {
   id: string; role: 'agent' | 'user' | 'system'; text: string; at: string;
