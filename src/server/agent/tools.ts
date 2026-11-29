@@ -1,6 +1,7 @@
 import 'server-only';
 import type { Category } from '@/domain/types';
-import { catalog } from '@/mocks/catalog';
+import { catalog, isHCM, transportOptions } from '@/mocks/catalog';
+import { daysBetween } from '@/lib/util';
 import { computeSplit } from '@/domain/split';
 import { estPerPerson } from '@/domain/budget';
 import { parseAmount, parseDateRange } from '@/domain/parse';
@@ -15,7 +16,7 @@ const obj = (properties: Record<string, unknown> = {}, required: string[] = []) 
 /** Tools the model sees (spec 8.2). None of them completes a payment. */
 export const TOOLS: LlmTool[] = [
   // ---- read-only, answered on the server ----
-  { name: 'search_booking', description: 'Tìm thứ đặt được qua tiện ích có sẵn của MoMo (vé máy bay, vé phim, tour, xe khách, khách sạn) cho điểm đến của kèo. Chỉ những gì có ở đây mới là "đặt được trên MoMo".',
+  { name: 'search_booking', description: 'Tìm thứ đặt được qua tiện ích có sẵn của MoMo (vé máy bay, tàu hoả, xe khách, khách sạn, vé phim, tour) cho điểm đến của kèo. Chỉ những gì có ở đây mới là "đặt được trên MoMo".',
     parameters: obj({ category: { type: 'string', enum: CATEGORIES }, maxPricePerPerson: { type: 'integer' } }, ['category']) },
   { name: 'tally_votes', description: 'Đếm phiếu bình chọn: ai đã vote, buổi và chỗ đang dẫn đầu, đã đủ 60% để chốt chưa.', parameters: obj() },
   { name: 'compute_split', description: 'Tính chia tiền bằng code (không tự tính): tổng chi, phần mỗi người, ai trả ai.', parameters: obj() },
@@ -30,6 +31,8 @@ export const TOOLS: LlmTool[] = [
     parameters: obj({ title: { type: 'string' }, city: { type: 'string' }, dateFrom: { type: 'string' }, dateTo: { type: 'string' }, budgetPerPerson: { type: 'integer' }, memberCount: { type: 'integer' }, preferences: { type: 'array', items: { type: 'string' } } }) },
   { name: 'set_poll_places', description: 'Thay các lựa chọn để cả nhóm bình chọn (2–4 chỗ), thường lấy từ web_search. estCostPerPerson là chi phí dự kiến mỗi người cho riêng hoạt động đó (vé vào cửa, ăn uống tại chỗ), bằng đồng, số nguyên; KHÔNG gồm vé máy bay hay khách sạn (đặt riêng qua MoMo). Phiếu cũ sẽ bị xoá. Dùng được tới trước khi chốt kèo.',
     parameters: obj({ places: { type: 'array', items: obj({ name: { type: 'string' }, category: { type: 'string', enum: CATEGORIES }, estCostPerPerson: { type: 'integer' }, note: { type: 'string' } }, ['name', 'category', 'estCostPerPerson']) } }, ['places']) },
+  { name: 'choose_option', description: 'Ghi lựa chọn phương tiện (slot transport) hoặc chỗ ở (slot hotel) khi người tạo kèo nói rõ chọn cái nào. optionId lấy từ search_booking (category flight/bus/train hoặc hotel), hoặc "self" nếu tự túc. Chỉ ghi lựa chọn, chưa đặt, chưa trả tiền.',
+    parameters: obj({ slot: { type: 'string', enum: ['transport', 'hotel'] }, optionId: { type: 'string' } }, ['slot', 'optionId']) },
   { name: 'show_invite', description: 'Hiện thẻ mời bạn bè (link vote không cần đăng nhập).', parameters: obj() },
   { name: 'open_poll', description: 'Mở bình chọn giờ rảnh và chỗ đi cho cả nhóm. Dùng khi đã có thông tin kèo và người tạo kèo muốn mở bình chọn.', parameters: obj() },
   { name: 'suggest_lock', description: 'Đề xuất chốt kèo theo phiếu dẫn đầu. Người tạo kèo phải tự bấm xác nhận.', parameters: obj() },
@@ -45,6 +48,7 @@ export const TOOLS: LlmTool[] = [
 const ACTION_STATUS: Partial<Record<AgentAction['type'], AgentRequest['outing']['status'][]>> = {
   update_outing: ['draft', 'inviting', 'voting'],
   set_poll_places: ['draft', 'inviting', 'voting'],
+  choose_option: ['inviting'],
   show_invite: ['draft', 'inviting', 'voting'],
   open_poll: ['draft', 'inviting'],
   suggest_lock: ['voting'],
@@ -69,7 +73,8 @@ export function makeExecutor(req: AgentRequest) {
       case 'search_booking': {
         const category = String(args.category) as Category;
         const max = typeof args.maxPricePerPerson === 'number' ? args.maxPricePerPerson : undefined;
-        const options = catalog(category, o.city).filter((x) => x.seatsLeft >= req.members.length && (max === undefined || x.pricePerPerson <= max))
+        const nights = Math.max(1, daysBetween(o.dateRange.from, o.dateRange.to).length - 1);
+        const options = catalog(category, o.city, nights).filter((x) => x.seatsLeft >= req.members.length && (max === undefined || x.pricePerPerson <= max))
           .sort((a, b) => a.pricePerPerson - b.pricePerPerson)
           .slice(0, 5)
           .map((x) => ({ optionId: x.id, title: x.title, time: x.time, pricePerPerson: x.pricePerPerson, seatsLeft: x.seatsLeft }));
@@ -161,6 +166,16 @@ export function makeExecutor(req: AgentRequest) {
         return { ok: false, error: `Chưa làm được: còn thiếu ${missing.map((k) => INFO_LABEL[k]).join(', ')}. Hỏi người dùng trước.` };
       }
     }
+    // Transport and stay come before places, also when the info was completed earlier in this same turn.
+    const planningOpen = req.outing.nextPlanSlot || (!isHCM(city) && !req.outing.choices.transport);
+    if ((a.type === 'open_poll' || a.type === 'set_poll_places') && planningOpen && !actions.some((x) => x.type === 'choose_option')) {
+      return { ok: false, error: `Chưa tới bước chọn chỗ đi chơi: cần chọn ${req.outing.nextPlanSlot === 'transport' ? 'phương tiện' : 'chỗ ở'} trước (app đang hiện thẻ lựa chọn).` };
+    }
+    if (a.type === 'choose_option' && a.optionId !== 'self') {
+      const nights = Math.max(1, daysBetween(req.outing.dateRange.from, req.outing.dateRange.to).length - 1);
+      const pool = a.slot === 'transport' ? transportOptions(city) : catalog('hotel', city, nights);
+      if (!pool.some((x) => x.id === a.optionId)) return { ok: false, error: 'optionId không có trong danh mục MoMo. Dùng search_booking để lấy id đúng.' };
+    }
     if (a.type === 'open_poll' && !hasPlaces && !/tp\.?\s*hcm|hồ chí minh|sài gòn|đà lạt/i.test(city)) {
       return { ok: false, error: 'Chưa có lựa chọn chỗ đi cho điểm đến này. Dùng web_search rồi set_poll_places trước.' };
     }
@@ -177,7 +192,12 @@ export function makeExecutor(req: AgentRequest) {
     actions.push(a);
     if (a.type === 'update_outing') {
       const missing = missingInfo(confirmed);
-      return { ok: true, stillMissing: missing.map((k) => INFO_LABEL[k]), note: missing.length ? 'Hỏi người dùng phần còn thiếu.' : 'Đã đủ thông tin: có thể sang bước tìm chỗ & mời bạn.' };
+      const next = missing.length
+        ? 'Hỏi người dùng phần còn thiếu.'
+        : !isHCM(city)
+          ? 'Đã đủ thông tin. Bước tiếp theo là CHỌN PHƯƠNG TIỆN: app tự hiện thẻ lựa chọn ngay sau câu trả lời. Chỉ xác nhận thông tin trong 1–2 câu; KHÔNG gợi ý chỗ chơi, KHÔNG mời vote.'
+          : 'Đã đủ thông tin: app sẽ gợi ý chỗ đi chơi và mở bình chọn.';
+      return { ok: true, stillMissing: missing.map((k) => INFO_LABEL[k]), note: next };
     }
     return { ok: true, note: 'App sẽ thực hiện ngay sau câu trả lời của bạn.' };
   }

@@ -2,6 +2,7 @@
 import { useEffect, useState, type Ref } from 'react';
 import type { AgentCard, CardAction, ChatMsg } from '@/domain/types';
 import { cx } from '@/lib/util';
+import { formatVND } from '@/domain/format';
 import { Button, CheckBadge, Chip, IconButton, Spinner } from './ui';
 import { Mic, Send } from './icons';
 import { toast } from './Toast';
@@ -33,8 +34,37 @@ export function AgentActionCard({ card, onAction }: { card: AgentCard; onAction:
           <p className="text-body-strong">{card.title}</p>
           <p className="whitespace-pre-line text-caption text-text-2">{card.body}</p>
         </div>
-        {done && <CheckBadge />}
+        {done && !card.options && <CheckBadge />}
       </div>
+      {card.options && (
+        <ul className="mt-3 space-y-2" aria-label={card.title}>
+          {card.options.map((opt) => {
+            const chosen = card.chosenId === opt.id;
+            const decided = Boolean(card.chosenId);
+            return (
+              <li key={opt.id}
+                className={cx('flex items-center gap-3 rounded-md border px-3 py-2.5 transition-colors duration-fast',
+                  chosen ? 'border-success bg-success-soft' : 'border-border', decided && !chosen && 'opacity-45')}>
+                <div className="min-w-0 flex-1">
+                  <p className="text-body-strong leading-snug">
+                    {opt.title}
+                    {opt.badge && <span className="ml-1.5 inline-flex rounded-pill bg-primary-soft px-1.5 align-middle text-micro text-primary">{opt.badge}</span>}
+                  </p>
+                  <p className="text-caption text-text-2">{opt.detail}</p>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  {opt.price !== undefined && <span className="text-body-strong tabular">{formatVND(opt.price)}</span>}
+                  {chosen ? (
+                    <span className="inline-flex h-8 items-center gap-1 text-caption font-semibold text-success-ink">✓ Đã chọn</span>
+                  ) : !decided ? (
+                    <Button size="md" full={false} variant="secondary" className="!h-8 !px-3 !text-[13px]" onClick={() => onAction(opt.action)}>Chọn</Button>
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {card.state === 'failed' && <p className="mt-2 text-caption text-error-ink">Không thực hiện được. Thử lại nhé.</p>}
       {(show(card.primary) || show(card.secondary)) && (
         <div className="mt-3 flex gap-2">

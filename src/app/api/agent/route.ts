@@ -29,7 +29,9 @@ export async function POST(request: Request) {
         tools: TOOLS,
         execute,
       });
-      const out = AgentResponse.safeParse({ reply: text, actions, sources, model });
+      // Models sometimes write UI placeholders like "[Thẻ mời bạn bè]": the app draws real cards instead.
+      const reply = text.replace(/\[(?:Thẻ|Card)[^\]]*\]/gi, '').replace(/\n{3,}/g, '\n\n').trim();
+      const out = AgentResponse.safeParse({ reply, actions, sources, model });
       if (out.success) return NextResponse.json(out.data);
       console.warn('[agent] invalid output, attempt', attempt + 1, out.error.issues[0]?.message);
     } catch (e) {

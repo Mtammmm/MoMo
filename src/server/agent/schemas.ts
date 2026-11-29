@@ -21,6 +21,8 @@ export const AgentRequest = z.object({
     preferences: z.array(z.string()),
     locked: z.string().optional(),
     confirmed: z.object({ destination: z.boolean(), members: z.boolean(), budget: z.boolean(), dates: z.boolean() }).partial().default({}),
+    choices: z.object({ transport: z.string().optional(), hotel: z.string().optional() }).default({}),
+    nextPlanSlot: z.enum(['transport', 'hotel']).optional(),
     itinerary: z.array(z.object({
       day: z.string(), start: z.string(), title: z.string(), category, estCostPerPerson: vnd, bookable: z.boolean(), booked: z.boolean(),
     })),
@@ -61,6 +63,8 @@ export const AgentAction = z.discriminatedUnion('type', [
   /** Replace the places people vote on, e.g. with places found on the web. Estimates only, never bookable. */
   z.object({ type: z.literal('set_poll_places'), places: z.array(WebPlace).min(2).max(4) }),
   z.object({ type: z.literal('show_invite') }),
+  /** Picks a transport / hotel option from the MoMo catalog ('self' = tự túc). Not a payment. */
+  z.object({ type: z.literal('choose_option'), slot: z.enum(['transport', 'hotel']), optionId: z.string().min(2).max(80) }),
   z.object({ type: z.literal('open_poll') }),
   z.object({ type: z.literal('suggest_lock') }),
   z.object({ type: z.literal('make_cheaper') }),

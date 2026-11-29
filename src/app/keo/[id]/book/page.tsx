@@ -8,7 +8,7 @@ import { t } from '@/i18n/vi';
 import { formatDate } from '@/lib/util';
 import { errorMessage } from '@/mocks/errors';
 import { bookingService } from '@/mocks/services';
-import { confirmBooking, prepareBooking } from '@/mocks/flow';
+import { confirmBooking, nightsOf, prepareBooking } from '@/mocks/flow';
 import { ConfirmSheet } from '@/components/ConfirmSheet';
 import { KeoShell } from '@/components/KeoShell';
 import { Button, ButtonLink, CATEGORY_ICON, EmptyState, Spinner, StatusPill } from '@/components/ui';
@@ -22,10 +22,12 @@ function ItemOptions({ o, item, canBook, onPick, picking }: {
   const [state, setState] = useState<{ loading: boolean; error?: string; options: BookingOption[] }>({ loading: true, options: [] });
   const load = useCallback(() => {
     setState({ loading: true, options: [] });
-    bookingService.search({ category: item.category, city: o.city, date: item.day, partySize: o.memberIds.length, placeId: item.placeId })
-      .then((options) => setState({ loading: false, options: options.slice(0, 3) }))
+    bookingService.search({ category: item.category, city: o.city, date: item.day, partySize: o.memberIds.length, placeId: item.placeId, nights: nightsOf(o) })
+      // The option picked while planning comes first.
+      .then((options) => setState({ loading: false, options: [...options].sort((a, b) => Number(b.id === item.optionId) - Number(a.id === item.optionId)).slice(0, 3) }))
       .catch((e) => setState({ loading: false, error: errorMessage(e), options: [] }));
-  }, [item.category, item.day, item.placeId, o.city, o.memberIds.length]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.category, item.day, item.placeId, item.optionId, o.city, o.memberIds.length, o.dateRange.from, o.dateRange.to]);
   useEffect(load, [load]);
 
   if (state.loading) return <p className="flex items-center gap-2 py-3 text-caption text-text-2"><Spinner className="text-primary" />Đang tìm suất…</p>;
@@ -36,7 +38,7 @@ function ItemOptions({ o, item, canBook, onPick, picking }: {
       {state.options.map((opt) => (
         <li key={opt.id} className="flex items-center gap-3 py-3">
           <div className="min-w-0 flex-1">
-            <p className="text-body-strong">{opt.title}</p>
+            <p className="text-body-strong">{opt.title}{opt.id === item.optionId && <span className="ml-1.5 rounded-pill bg-success-soft px-1.5 text-micro text-success-ink">Bạn đã chọn</span>}</p>
             <p className="text-caption text-text-2">{opt.time} · còn {opt.seatsLeft} chỗ</p>
             <p className="text-caption"><b className="tabular">{formatVND(opt.pricePerPerson)}</b>/người · tổng {formatVND(opt.pricePerPerson * o.memberIds.length)}</p>
           </div>

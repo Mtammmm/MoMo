@@ -15,7 +15,7 @@ export function missingInfo(confirmed: Partial<Record<InfoKey, boolean>> | undef
 }
 
 /** One instruction for the current step, in the agent's language. */
-export function stepGuide(status: OutingStatus, missing: InfoKey[], hasPollPlaces: boolean): string {
+export function stepGuide(status: OutingStatus, missing: InfoKey[], hasPollPlaces: boolean, nextPlanSlot?: 'transport' | 'hotel'): string {
   switch (status) {
     case 'draft':
     case 'inviting':
@@ -24,9 +24,15 @@ export function stepGuide(status: OutingStatus, missing: InfoKey[], hasPollPlace
           'Ghi lại những gì người dùng vừa nói bằng update_outing, rồi hỏi gọn phần còn thiếu trong 1 câu. ' +
           'CHƯA được tìm chỗ, chưa mở bình chọn, chưa nói tới đặt vé.';
       }
+      if (nextPlanSlot === 'transport') {
+        return 'BƯỚC 2 – CHỌN PHƯƠNG TIỆN. App đang hiện thẻ các lựa chọn đi lại đặt được trên MoMo (máy bay / xe khách / tàu hoả). Trả lời ngắn, có thể so sánh giá/thời gian giúp người dùng. Khi họ nói rõ chọn cái nào thì gọi choose_option (slot transport). CHƯA nói tới khách sạn hay chỗ chơi.';
+      }
+      if (nextPlanSlot === 'hotel') {
+        return 'BƯỚC 3 – CHỌN CHỖ Ở. Đã chọn phương tiện. App đang hiện thẻ khách sạn/homestay đặt được trên MoMo. Tư vấn ngắn theo ngân sách; khi người dùng chọn thì gọi choose_option (slot hotel). CHƯA tới chỗ đi chơi.';
+      }
       return hasPollPlaces
-        ? 'BƯỚC 2 – MỜI & MỞ BÌNH CHỌN. Đã đủ thông tin và đã có lựa chọn chỗ đi. Nhắc mời bạn bè (show_invite) và mở bình chọn giờ + chỗ (open_poll) khi người dùng muốn.'
-        : 'BƯỚC 2 – TÌM CHỖ & MỞ BÌNH CHỌN. Đã đủ thông tin. Tự gợi ý chỗ, đừng hỏi người dùng muốn đi đâu cụ thể: nếu điểm đến không phải TP.HCM/Đà Lạt, gọi suggest_places (hoặc web_search) rồi set_poll_places ngay. Sau đó mời bạn bè (show_invite) và open_poll.';
+        ? 'BƯỚC 4 – CHỌN CHỖ ĐI CHƠI. Đã xong phương tiện và chỗ ở. Đã đủ thông tin và đã có lựa chọn chỗ đi. Nhắc mời bạn bè (show_invite) và mở bình chọn giờ + chỗ (open_poll) khi người dùng muốn.'
+        : 'BƯỚC 4 – CHỌN CHỖ ĐI CHƠI. Đã xong phương tiện và chỗ ở. Tự gợi ý chỗ, đừng hỏi người dùng muốn đi đâu cụ thể: nếu điểm đến không phải TP.HCM/Đà Lạt, gọi suggest_places (hoặc web_search) rồi set_poll_places ngay. Sau đó mời bạn bè (show_invite) và open_poll.';
     case 'voting':
       return 'BƯỚC 3 – BÌNH CHỌN. Cả nhóm đang vote giờ rảnh và chỗ đi. Dùng tally_votes; đủ 60% thì suggest_lock (người tạo kèo tự bấm chốt). Chưa lên lịch trình, chưa đặt vé.';
     case 'planned':

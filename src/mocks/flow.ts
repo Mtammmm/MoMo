@@ -2,7 +2,7 @@
 // Money only moves in functions the UI calls after a tap on ConfirmSheet (spec 8.3 rule 1):
 // confirmBooking, contributeToFund, payExpenseFromFund, sendPaymentRequests (refunds), payRequest.
 import type {
-  AgentCard, Availability, Category, ChatMsg, CardAction, Expense, ItineraryItem, Outing, OutingStatus, PaySource,
+  AgentCard, Availability, Category, ChatMsg, ChosenOption, PlanSlot, CardAction, Expense, ItineraryItem, Outing, OutingStatus, PaySource,
   PlaceVote, TimeSlot, UserId, VND, BookingOption,
 } from '@/domain/types';
 import { formatVND } from '@/domain/format';
@@ -14,7 +14,7 @@ import { t } from '@/i18n/vi';
 import { nameOf, patchOuting, pushChat, removeChat, updateChat, useKeo, type KeoState } from '@/store/keo';
 import { NEW_KEO_PLACES } from './seed';
 import { contributionsOf } from './fundCore';
-import { catalog, momoCanBook } from './catalog';
+import { catalog, isHCM, momoCanBook, transportOptions } from './catalog';
 import { INFO_LABEL, missingInfo } from '@/domain/steps';
 import { bookingService, groupFundService, notificationService, transferService } from './services';
 import { AgentResponse, type AgentAction, type AgentRequest } from '@/server/agent/schemas';
@@ -149,7 +149,12 @@ const recapCard = (o: Outing): AgentCard => {
 export function quickRepliesFor(o: Outing): string[] {
   switch (o.status) {
     case 'draft': return ['Đi Đà Lạt 4 người, 2 triệu/người, 27–29/12', 'Xem phim rồi ăn lẩu, 4 người, 300k, cuối tuần này'];
-    case 'inviting': return ['Mở bình chọn'];
+    case 'inviting': {
+      const slot = nextPlanSlot(o);
+      if (slot === 'transport') return ['Chọn rẻ nhất', 'Đi máy bay cho nhanh'];
+      if (slot === 'hotel') return ['Chọn rẻ nhất', 'Ở khách sạn 4★'];
+      return ['Mở bình chọn'];
+    }
     case 'voting': return ['Ai chưa vote?', 'Chốt kèo'];
     case 'planned': return ['Rẻ hơn', 'Thêm quán cà phê', 'Đổi ngày'];
     case 'booked':
@@ -238,6 +243,8 @@ function buildAgentRequest(oid: string, message: string): AgentRequest {
       city: o.city, dateRange: o.dateRange, preferences: o.preferences,
       locked: o.lockedSlot ? `${slotLabel(o.lockedSlot)} tại ${lockedPlace?.name ?? ''}` : undefined,
       confirmed: o.confirmed ?? {},
+      choices: { transport: o.choices?.transport?.title, hotel: o.choices?.hotel?.title },
+      nextPlanSlot: nextPlanSlot(o) ?? undefined,
       itinerary: o.itinerary.map((i) => ({ day: i.day, start: i.start, title: i.title, category: i.category, estCostPerPerson: i.estCostPerPerson, bookable: i.bookable, booked: Boolean(i.bookingId) })),
       expenses: o.expenses.map((e) => ({ label: e.label, amount: e.amount, paidBy: e.paidBy, sharedBy: e.sharedBy })),
     },
@@ -384,8 +391,15 @@ async function applyAgentResponse(oid: string, resp: AgentResponse) {
         systemNote(oid, r.sent ? `Đã nhắc ${r.sent} người` : r.skipped ? 'Đã nhắc trong 12 giờ qua, chưa nhắc lại' : 'Không còn ai cần nhắc');
         break;
       }
+      case 'choose_option': await chooseOption(oid, a.slot, a.optionId); break;
       default: break;
     }
+  }
+  // The app drives the planning order itself, whatever the model did this turn.
+  const after = get().outings[oid];
+  if (after.status === 'inviting' && !missingInfo(after.confirmed).length && !resp.actions.some((a) => a.type === 'choose_option' || a.type === 'open_poll')) {
+    const alreadyAsked = (get().chats[oid] ?? []).some((m) => m.card && m.card.kind === nextPlanSlot(after) && !m.card.chosenId);
+    if (!alreadyAsked) await continuePlanning(oid);
   }
 }
 
@@ -433,10 +447,17 @@ async function scriptedAgent(oid: string, text: string) {
 
   switch (o.status) {
     case 'draft': return intake(oid, text);
-    case 'inviting':
+    case 'inviting': {
+      const slot = nextPlanSlot(o);
+      if (slot && !missingInfo(o.confirmed).length) {
+        const pick = scriptedPick(o, slot, lower);
+        if (pick) return chooseOption(oid, slot, pick);
+        if (!/\d/.test(text) && !detectDestination(text)) return offer(oid, slot);
+      }
       if (/bình chọn|vote|mở/.test(lower)) return proposePoll(oid);
       if (/\d/.test(text) || detectDestination(text)) return intake(oid, text); // more details: record them
       return agentSay(oid, 'Mời đủ người rồi thì bấm "Mở bình chọn" nha. Mình sẽ đề xuất giờ và chỗ.', inviteCard(o));
+    }
     case 'voting': return tallyReply(oid);
     case 'planned':
       return agentSay(oid, 'Lịch trình đã sẵn sàng. Những mục có tag "Đặt được trên MoMo" bạn đặt luôn được nha.', itineraryCard(o));
@@ -460,6 +481,104 @@ const inviteCard = (o: Outing): AgentCard =>
     secondary: { label: 'Mở bình chọn', action: { type: 'propose' } },
   });
 
+
+// ---------------- planning: transport → hotel → places ----------------
+
+export const nightsOf = (o: Outing) => Math.max(1, daysBetween(o.dateRange.from, o.dateRange.to).length - 1);
+export const needsTransport = (o: Outing) => !isHCM(o.city);
+export const needsHotel = (o: Outing) => !isHCM(o.city) && daysBetween(o.dateRange.from, o.dateRange.to).length > 1;
+
+/** The next planning slot still to choose, or null once transport and stay are settled. */
+export function nextPlanSlot(o: Outing): PlanSlot | null {
+  if (needsTransport(o) && !o.choices?.transport) return 'transport';
+  if (needsHotel(o) && !o.choices?.hotel) return 'hotel';
+  return null;
+}
+
+const SELF: Record<PlanSlot, string> = { transport: 'Tự túc (xe riêng, tự đặt)', hotel: 'Tự túc (ở nhà người quen, tự đặt)' };
+const MODE: Partial<Record<Category, string>> = { flight: 'Máy bay', bus: 'Xe khách', train: 'Tàu hoả' };
+
+function choiceCard(o: Outing, slot: PlanSlot): AgentCard {
+  const opts = slot === 'transport' ? transportOptions(o.city) : catalog('hotel', o.city, nightsOf(o));
+  const n = o.memberIds.length;
+  return card(slot, slot === 'transport' ? 'Chọn phương tiện đi lại' : `Chọn chỗ ở · ${nightsOf(o)} đêm`,
+    `Đặt được trên MoMo · giá mỗi người${slot === 'transport' ? '' : ' cho cả kỳ nghỉ'}, ${n} người`, {
+      options: [
+        ...opts.map((x) => ({
+          id: x.id,
+          title: x.title,
+          detail: slot === 'transport'
+            ? `${MODE[x.category] ?? ''} · khởi hành ${x.time}${x.category === 'flight' ? '' : ' · giá một chiều'}`
+            : `Nhận phòng ${x.time} · còn ${x.seatsLeft} phòng`,
+          price: x.pricePerPerson,
+          badge: x === opts.reduce((a, b) => (b.pricePerPerson < a.pricePerPerson ? b : a)) ? 'Rẻ nhất' : undefined,
+          action: { type: 'choose' as const, slot, optionId: x.id },
+        })),
+        { id: 'self', title: SELF[slot], detail: 'Không đặt qua MoMo', action: { type: 'choose' as const, slot, optionId: 'self' } },
+      ],
+    });
+}
+
+async function offer(oid: string, slot: PlanSlot) {
+  const o = get().outings[oid];
+  await tool(oid, slot === 'transport' ? `Đang tìm cách đi ${o.city} trên MoMo…` : `Đang tìm chỗ ở tại ${o.city} trên MoMo…`, () => sleep(700));
+  await agentSay(oid,
+    slot === 'transport'
+      ? `Bước tiếp theo: chọn phương tiện đi ${o.city}. Đây là các lựa chọn đặt được trên MoMo:`
+      : `Giờ tới chỗ ở ${nightsOf(o)} đêm ở ${o.city}. Mình lọc vài chỗ hợp ngân sách ${formatVND(o.budgetPerPerson)}/người:`,
+    choiceCard(o, slot));
+}
+
+/** Script understanding of "rẻ nhất", "máy bay", "tàu", "4★"… while choosing transport / stay. */
+function scriptedPick(o: Outing, slot: PlanSlot, lower: string): string | undefined {
+  const opts = slot === 'transport' ? transportOptions(o.city) : catalog('hotel', o.city, nightsOf(o));
+  const cheapest = (xs: typeof opts) => [...xs].sort((a, b) => a.pricePerPerson - b.pricePerPerson)[0]?.id;
+  if (/tự túc/.test(lower)) return 'self';
+  if (slot === 'transport') {
+    if (/máy bay|bay/.test(lower)) return cheapest(opts.filter((x) => x.category === 'flight'));
+    if (/tàu/.test(lower)) return cheapest(opts.filter((x) => x.category === 'train'));
+    if (/xe khách|xe|bus/.test(lower)) return cheapest(opts.filter((x) => x.category === 'bus'));
+  } else {
+    if (/4\s*(★|sao)|hồ bơi/.test(lower)) return opts.find((x) => /4★/.test(x.title))?.id;
+    if (/3\s*(★|sao)/.test(lower)) return opts.find((x) => /3★/.test(x.title))?.id;
+    if (/homestay/.test(lower)) return opts.find((x) => /Homestay/.test(x.title))?.id;
+  }
+  if (/rẻ nhất|rẻ|tiết kiệm/.test(lower)) return cheapest(opts);
+  return undefined;
+}
+
+/** Runs the planning steps in order; finishes by suggesting places and opening the vote. */
+export async function continuePlanning(oid: string) {
+  const o = get().outings[oid];
+  if (!o || o.status !== 'inviting' || missingInfo(o.confirmed).length) return;
+  const slot = nextPlanSlot(o);
+  if (slot) return offer(oid, slot);
+  await proposePoll(oid);
+}
+
+/** Organiser picks a transport or hotel option (from the chat card or by message). Nothing is paid here. */
+export async function chooseOption(oid: string, slot: PlanSlot, optionId: string) {
+  const o = get().outings[oid];
+  if (!o) return;
+  if (get().currentUserId !== o.organiserId) throw new Error('organiser only');
+  let chosen: ChosenOption;
+  if (optionId === 'self') {
+    chosen = { optionId: 'self', title: SELF[slot], category: slot === 'transport' ? 'other' : 'hotel', pricePerPerson: 0 };
+  } else {
+    const opt = (slot === 'transport' ? transportOptions(o.city) : catalog('hotel', o.city, nightsOf(o))).find((x) => x.id === optionId);
+    if (!opt) return; // guardrail 2: unknown ids are dropped
+    chosen = { optionId: opt.id, title: opt.title, category: opt.category, pricePerPerson: opt.pricePerPerson, time: opt.time };
+  }
+  patchOuting(oid, (cur) => ({ choices: { ...cur.choices, [slot]: chosen } }));
+  useKeo.setState((s) => ({
+    chats: {
+      ...s.chats,
+      [oid]: (s.chats[oid] ?? []).map((m) => (m.card?.kind === slot && !m.card.chosenId ? { ...m, card: { ...m.card, chosenId: optionId, state: 'confirmed' } } : m)),
+    },
+  }));
+  systemNote(oid, `${slot === 'transport' ? 'Phương tiện' : 'Chỗ ở'}: ${chosen.title}${chosen.pricePerPerson ? ` · ${formatVND(chosen.pricePerPerson)}/người` : ''}`);
+  await continuePlanning(oid);
+}
 
 /** Fills the poll with places for the destination: built-in for HCMC/Đà Lạt, otherwise /api/places (curated list or Wikivoyage). */
 async function autoSuggestPlaces(oid: string): Promise<{ count: number; sources: ChatMsg['sources'] }> {
@@ -533,16 +652,13 @@ async function intake(oid: string, text: string) {
     await agentSay(oid, `${known ? `Ok, mình ghi nhận: ${known}. ` : ''}Cho mình biết thêm ${missing.map((k) => INFO_LABEL[k]).join(', ')} nha.`);
     return;
   }
-  // Enough info: the assistant suggests places by itself (built-in, curated or from the web).
-  const { sources } = await autoSuggestPlaces(oid);
-  const opts = (get().pollPlaces[oid] ?? []).map((id) => get().places[id]).filter(Boolean);
+  // Enough info: confirm, then walk through transport → stay → places.
   const others = next.memberIds.filter((m) => m !== me).map(nameOf).join(', ');
   await agentSay(oid,
-    `Đủ thông tin rồi: "${next.title}", ${next.memberIds.length} người (bạn và ${others}), tầm ${formatVND(next.budgetPerPerson)}/người, ${formatRange(next.dateRange.from, next.dateRange.to)}.` +
-      (opts.length ? `\nMình gợi ý vài chỗ đáng đi:\n${opts.map(placeLine).join('\n')}\nMời hội bạn rồi mở bình chọn nha.` : '\nGiờ mời hội bạn rồi mở bình chọn giờ & chỗ nha.'),
-    inviteCard(next), sources);
+    `Đủ thông tin rồi: "${next.title}", ${next.memberIds.length} người (bạn và ${others}), tầm ${formatVND(next.budgetPerPerson)}/người, ${formatRange(next.dateRange.from, next.dateRange.to)}.`,
+    inviteCard(next));
+  await continuePlanning(oid);
 }
-
 
 export async function proposePoll(oid: string) {
   const o = get().outings[oid];
@@ -552,6 +668,7 @@ export async function proposePoll(oid: string) {
     await agentSay(oid, `Trước khi mở bình chọn, cho mình biết ${missing.map((k) => INFO_LABEL[k]).join(', ')} nha.`);
     return;
   }
+  if (nextPlanSlot(o)) return continuePlanning(oid); // transport / stay first
   const { sources } = (get().pollPlaces[oid] ?? []).length
     ? { sources: [] as ChatMsg['sources'] }
     : await autoSuggestPlaces(oid);
@@ -563,7 +680,7 @@ export async function proposePoll(oid: string) {
   patchOuting(oid, { status: 'voting' });
   markCards(oid, (a) => a.type === 'propose');
   await agentSay(oid,
-    `Mình đề xuất ${opts.length} lựa chọn và mở bình chọn giờ rảnh ${formatRange(o.dateRange.from, o.dateRange.to)}:\n${opts.map(placeLine).join('\n')}`,
+    `${needsTransport(o) ? 'Cuối cùng là chỗ đi chơi! ' : ''}Mình gợi ý ${opts.length} chỗ và mở bình chọn cho cả nhóm (giờ rảnh ${formatRange(o.dateRange.from, o.dateRange.to)}):\n${opts.map(placeLine).join('\n')}\nMời bạn bè vào vote rồi chốt kèo nha.`,
     pollCard(o), sources);
   void simulateFriendsVoting(oid);
 }
@@ -679,7 +796,7 @@ const item = (p: Omit<ItineraryItem, 'id'>): ItineraryItem => ({ id: uid('it'), 
 export function draftItinerary(o: Outing): ItineraryItem[] {
   const s = get();
   const place = o.lockedPlaceId ? s.places[o.lockedPlaceId] : undefined;
-  if (o.city === 'Đà Lạt') {
+  if (o.city === 'Đà Lạt' && !o.choices) {
     const days = daysBetween(o.dateRange.from, o.dateRange.to);
     const [d0, d1 = d0] = days;
     const last = days[days.length - 1];
@@ -695,17 +812,35 @@ export function draftItinerary(o: Outing): ItineraryItem[] {
     ].sort(byTime);
   }
   // Anywhere else: internet-suggested places are "tự túc" unless a MoMo service sells them;
-  // getting there (flights) and staying (hotels) go through MoMo's own booking utilities.
+  // getting there and staying use what the organiser chose (booked later through MoMo).
   const days = daysBetween(o.dateRange.from, o.dateRange.to);
   const day = o.lockedSlot?.date ?? days[0];
   const start = { sang: '09:00', chieu: '14:00', toi: '18:30' }[o.lockedSlot?.part ?? 'toi'];
   const out: ItineraryItem[] = [];
-  const away = !/tp\.?\s*hcm|hồ chí minh|sài gòn/i.test(o.city);
-  if (away && momoCanBook('flight', o.city)) {
-    out.push(item({ day: days[0], start: '06:00', title: `Vé máy bay khứ hồi TP.HCM ⇄ ${o.city}`, category: 'flight', estCostPerPerson: catalog('flight', o.city)[0].pricePerPerson, bookable: true }));
+  const away = !isHCM(o.city);
+  const last = days[days.length - 1];
+  const tr = o.choices?.transport;
+  if (away) {
+    if (tr && tr.optionId !== 'self') {
+      const roundTrip = tr.category === 'flight';
+      out.push(item({ day: days[0], start: tr.time ?? '06:00', title: roundTrip ? tr.title : `Đi: ${tr.title}`, category: tr.category, estCostPerPerson: tr.pricePerPerson, bookable: true, optionId: tr.optionId }));
+      if (!roundTrip && days.length > 1) {
+        out.push(item({ day: last, start: '13:00', title: `Về: ${tr.title.replace(/TP\.HCM → (.+)$|Sài Gòn → (.+)$/, (_m, a, b) => `${a ?? b} → TP.HCM`)}`, category: tr.category, estCostPerPerson: tr.pricePerPerson, bookable: true, optionId: tr.optionId }));
+      }
+    } else if (tr) {
+      out.push(item({ day: days[0], start: '06:00', title: `Di chuyển tới ${o.city} (tự túc)`, category: 'other', estCostPerPerson: 0, bookable: false }));
+    } else if (momoCanBook('flight', o.city)) {
+      const f = catalog('flight', o.city)[0];
+      out.push(item({ day: days[0], start: f.time, title: f.title, category: 'flight', estCostPerPerson: f.pricePerPerson, bookable: true, optionId: f.id }));
+    }
   }
+  const ho = o.choices?.hotel;
   if (away && days.length > 1) {
-    out.push(item({ day: days[0], start: '14:00', title: momoCanBook('hotel', o.city) ? `Nhận phòng ở ${o.city}` : `Chỗ ở tại ${o.city} (MoMo chưa có khách sạn ở đây)`, category: 'hotel', estCostPerPerson: 0, bookable: momoCanBook('hotel', o.city) }));
+    if (ho && ho.optionId !== 'self') {
+      out.push(item({ day: days[0], start: '14:00', title: ho.title, category: 'hotel', estCostPerPerson: ho.pricePerPerson, bookable: true, optionId: ho.optionId }));
+    } else {
+      out.push(item({ day: days[0], start: '14:00', title: `Chỗ ở tại ${o.city} (tự túc)`, category: 'hotel', estCostPerPerson: 0, bookable: false }));
+    }
   }
   out.push(item({
     day, start: away && day === days[0] ? '16:00' : start, title: place?.name ?? 'Hoạt động chính', category: place?.category ?? 'other', placeId: place?.id,
@@ -731,7 +866,7 @@ async function cheaper(oid: string) {
     Promise.all(o.itinerary.map(async (it) => {
       if (it.bookingId) return it;
       if (it.bookable) {
-        const opts = await bookingService.search({ category: it.category, city: o.city, date: it.day, partySize: o.memberIds.length, placeId: it.placeId });
+        const opts = await bookingService.search({ category: it.category, city: o.city, date: it.day, partySize: o.memberIds.length, placeId: it.placeId, nights: nightsOf(o) });
         const cheapest = opts[0];
         return cheapest && cheapest.pricePerPerson < it.estCostPerPerson ? { ...it, estCostPerPerson: cheapest.pricePerPerson } : it;
       }

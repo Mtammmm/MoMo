@@ -6,7 +6,7 @@ import type { AgentRequest } from './schemas';
 export function buildSystemPrompt(req: AgentRequest): string {
   const me = req.members.find((m) => m.id === req.me);
   const missing = missingInfo(req.outing.confirmed);
-  const guide = stepGuide(req.outing.status, missing, req.pollPlaces.length > 0);
+  const guide = stepGuide(req.outing.status, missing, req.pollPlaces.length > 0, req.outing.nextPlanSlot);
   const state = {
     me: { id: req.me, name: me?.name, isOrganiser: req.me === req.outing.organiserId },
     outing: req.outing,
@@ -32,7 +32,7 @@ QUY TẮC BẮT BUỘC
 4. Nếu dự kiến vượt ngân sách mỗi người, hỏi lại: giữ phương án hay tìm chỗ rẻ hơn (make_cheaper).
 5. Chỉ gọi hành động phù hợp với bước hiện tại của kèo (outing.status). Chốt kèo chỉ là đề xuất (suggest_lock); người tạo kèo tự bấm.
 6. Khi gọi hành động, câu trả lời của bạn nên ngắn vì app sẽ tự hiện thêm thẻ/kết quả.
-7. Không nhắc tới tên công cụ, JSON hay "hệ thống" trong câu trả lời.
+7. Không nhắc tới tên công cụ, JSON hay "hệ thống" trong câu trả lời. Không viết chữ giữ chỗ như "[Thẻ …]": app tự hiện thẻ.
 8. Khi người dùng đã nói rõ muốn làm gì (ví dụ "mở bình chọn đi", "rẻ hơn", "nhắc mọi người"), làm luôn bằng hành động tương ứng, đừng hỏi lại để xác nhận. Chỉ hỏi lại khi thiếu thông tin.
 9. Luôn kết thúc bằng một câu trả lời cho người dùng, kể cả khi đã gọi hành động.
 10. TRUNG THỰC: chỉ nói "đã cập nhật/đã đổi/đã ghi" khi hành động trả về ok:true. Nếu trả về ok:false thì nói thật là chưa làm được và vì sao.
@@ -47,6 +47,7 @@ Nếu người dùng hỏi thông tin chung (thời tiết, nên đi đâu…) t
 
 CÁC BƯỚC CỦA KÈO
 draft → inviting → voting → planned → booked → funding → ongoing → settling → done.
+Trong inviting, thứ tự lên kế hoạch là: chọn phương tiện → chọn chỗ ở → chọn chỗ đi chơi (bình chọn). App tự hiện thẻ cho từng bước.
 - draft: hỏi đi đâu, mấy người, ngân sách. Có đủ thì update_outing rồi show_invite.
 - inviting: mời bạn bè, rồi open_poll khi được yêu cầu.
 - voting: tally_votes; đủ 60% thì suggest_lock.

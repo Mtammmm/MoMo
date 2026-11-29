@@ -6,7 +6,7 @@ import { useKeo } from '@/store/keo';
 import { appScroller } from '@/lib/screen';
 import { errorMessage } from '@/mocks/errors';
 import {
-  atLeast, cancelKeo, lockPlan, proposePoll, quickRepliesFor, renameKeo, retryAgent, sendUserMessage,
+  atLeast, cancelKeo, chooseOption, lockPlan, proposePoll, quickRepliesFor, renameKeo, retryAgent, sendUserMessage,
 } from '@/mocks/flow';
 import { AppHeader } from '@/components/AppHeader';
 import { ChatBubble, Composer } from '@/components/chat';
@@ -67,6 +67,10 @@ export default function KeoChatPage() {
       case 'say': void sendUserMessage(id, a.text); break;
       case 'invite': setInviteOpen(true); break;
       case 'propose': void run(() => proposePoll(id)); break;
+      case 'choose':
+        if (!isOrganiser) toast('Chỉ người tạo kèo mới chọn được', 'error');
+        else void run(() => chooseOption(id, a.slot, a.optionId));
+        break;
       case 'lock':
         if (!isOrganiser) toast('Chỉ người tạo kèo mới chốt được', 'error');
         else void run(() => lockPlan(id));
