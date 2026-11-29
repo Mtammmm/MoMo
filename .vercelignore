@@ -1,0 +1,8 @@
+# Never upload local secrets or build output
+.env
+.env*.local
+node_modules
+.next
+.next-build
+test-results
+playwright-report
