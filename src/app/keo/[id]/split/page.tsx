@@ -215,7 +215,7 @@ function SplitFooter({ o, sent, onSend, isOrganiser }: { o: Outing; sent: boolea
   else if (isOrganiser && o.status === 'ongoing') content = <Button onClick={() => finishOuting(o.id)}>Kết thúc & chia tiền</Button>;
   else if (isOrganiser && o.status === 'settling' && !sent) content = <Button disabled={!o.expenses.length} onClick={onSend}>{t('cta.sendRequests')}</Button>;
   if (!content) return null;
-  return <div className="sticky bottom-0 -mx-4 border-t border-border bg-surface px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3">{content}</div>;
+  return <div className="sticky bottom-0 -mx-4 border-t border-border bg-surface px-4 pb-[max(12px,var(--sab))] pt-3">{content}</div>;
 }
 
 /** K08 Split. */

@@ -55,12 +55,12 @@ export function KeoShell({ id, title, children, footer, menuItems }: {
   if (!outing) return <KeoNotFound />;
   const foot = footer?.(outing);
   return (
-    <div className="flex min-h-dvh flex-col sm:min-h-[844px]">
+    <div className="flex min-h-[var(--app-h)] flex-col">
       <AppHeader title={title} subtitle={outing.title} back={`/keo/${id}`} menuItems={menuItems} />
       <KeoTabs id={id} />
       {outing.status === 'cancelled' && <p className="bg-error-soft px-4 py-2 text-caption text-error-ink">Kèo này đã huỷ.</p>}
       <main className="flex-1 px-4 py-4">{children(outing)}</main>
-      {foot && <div className="sticky bottom-0 z-20 space-y-2 border-t border-border bg-surface px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3">{foot}</div>}
+      {foot && <div className="sticky bottom-0 z-20 space-y-2 border-t border-border bg-surface px-4 pb-[max(12px,var(--sab))] pt-3">{foot}</div>}
     </div>
   );
 }

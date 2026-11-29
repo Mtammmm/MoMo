@@ -112,7 +112,7 @@ export function Composer({ quickReplies, onSend, disabled, prefill, inputRef, pl
 
   const busy = disabled || sending;
   return (
-    <div className="sticky bottom-0 z-20 border-t border-border bg-surface px-3 pb-[max(10px,env(safe-area-inset-bottom))] pt-2">
+    <div className="sticky bottom-0 z-20 border-t border-border bg-surface px-3 pb-[max(10px,var(--sab))] pt-2">
       {quickReplies.length > 0 && (
         <div className="no-scrollbar -mx-3 mb-2 flex gap-2 overflow-x-auto px-3">
           {quickReplies.map((q) => <Chip key={q} disabled={busy} onClick={() => send(q)}>{q}</Chip>)}

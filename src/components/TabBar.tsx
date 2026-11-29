@@ -16,7 +16,7 @@ export function TabBar() {
     </button>
   );
   return (
-    <nav aria-label="Thanh điều hướng" className="sticky bottom-0 z-30 flex items-end border-t border-divider bg-surface px-1 pb-[env(safe-area-inset-bottom)]">
+    <nav aria-label="Thanh điều hướng" className="sticky bottom-0 z-30 flex items-end border-t border-divider bg-surface px-1 pb-[var(--sab)]">
       {tab('MoMo', <IcHome size={26} />, true)}
       {tab('Ưu đãi', <IcGift size={26} />, false, true)}
       <div className="flex flex-1 flex-col items-center">

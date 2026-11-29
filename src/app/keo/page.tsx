@@ -46,7 +46,7 @@ export default function KeoListPage() {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col sm:min-h-[844px]">
+    <div className="flex min-h-[var(--app-h)] flex-col">
       <AppHeader title="Lên Kèo" back="/" showBadge />
       <main className="flex-1 px-4 pb-6 pt-3">
         {all.length === 0 ? (

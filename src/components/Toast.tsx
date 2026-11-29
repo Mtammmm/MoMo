@@ -23,7 +23,7 @@ const KIND: Record<ToastKind, string> = {
 export function Toaster() {
   const items = useToasts((s) => s.items);
   return (
-    <div aria-live="polite" className="pointer-events-none fixed inset-x-0 top-3 z-[70] mx-auto flex w-full max-w-[390px] flex-col items-center gap-2 px-4">
+    <div aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[calc(var(--status-h)+10px)] z-[70] mx-auto flex w-full max-w-[390px] flex-col items-center gap-2 px-4">
       {items.map((i) => (
         <div key={i.id} role="status" className={cx('pointer-events-auto w-full animate-fade-in rounded-md px-4 py-3 text-caption shadow-sheet', KIND[i.kind])}>
           {i.text}

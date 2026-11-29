@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useKeo } from '@/store/keo';
 import { t } from '@/i18n/vi';
 import { cx } from '@/lib/util';
+import { appScroller, usePortalContainer } from '@/lib/screen';
 import { ChevronLeft, More } from './icons';
 import { IconButton } from './ui';
 import { Sheet } from './Sheet';
@@ -23,6 +24,7 @@ export function AppMenu({ items = [], triggerClassName }: { items?: MenuItem[]; 
   const notifications = useKeo((s) => s.notifications);
   const [notiOpen, setNotiOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const container = usePortalContainer();
   const mine = notifications.filter((n) => n.userId === current);
   const unread = mine.filter((n) => !n.read).length;
 
@@ -40,8 +42,8 @@ export function AppMenu({ items = [], triggerClassName }: { items?: MenuItem[]; 
             {unread > 0 && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-pill bg-error ring-2 ring-surface" />}
           </IconButton>
         </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Content align="end" sideOffset={4} className="z-50 max-h-[70dvh] w-[260px] animate-fade-in overflow-y-auto rounded-md bg-surface p-1 shadow-sheet">
+        <Menu.Portal container={container}>
+          <Menu.Content align="end" sideOffset={4} className="z-50 max-h-[calc(var(--app-h)*0.7)] w-[260px] animate-fade-in overflow-y-auto rounded-md bg-surface p-1 shadow-sheet">
             {items.map((it) => (
               <Menu.Item key={it.label} onSelect={it.onSelect} className={cx(itemCls, it.danger && 'text-error-ink')}>{it.label}</Menu.Item>
             ))}
@@ -106,10 +108,12 @@ export function AppHeader({ title, subtitle, back, right, menuItems, showBadge, 
   const router = useRouter();
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
-    const on = () => setScrolled(window.scrollY > 4);
+    const el = appScroller();
+    if (!el) return;
+    const on = () => setScrolled(el.scrollTop > 4);
     on();
-    window.addEventListener('scroll', on, { passive: true });
-    return () => window.removeEventListener('scroll', on);
+    el.addEventListener('scroll', on, { passive: true });
+    return () => el.removeEventListener('scroll', on);
   }, []);
 
   const heading = (

@@ -50,7 +50,7 @@ export default function Home() {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col bg-surface sm:min-h-[844px]">
+    <div className="flex min-h-[var(--app-h)] flex-col bg-surface">
       <div className="momo-sky px-4 pb-4 pt-4">
         <div className="flex items-center gap-2">
           <form onSubmit={ask} className="flex h-12 flex-1 items-center gap-2 rounded-pill bg-white px-4 shadow-card">

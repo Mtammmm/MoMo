@@ -28,7 +28,7 @@ export default function JoinPage() {
 
   const members = o.memberIds.map((u) => users[u]).filter(Boolean);
   return (
-    <div className="flex min-h-dvh flex-col bg-surface sm:min-h-[844px]">
+    <div className="flex min-h-[var(--app-h)] flex-col bg-surface">
       <AppHeader title="Lời mời đi chơi" showBadge />
       <main className="flex-1 px-4 py-6">
         <div className="banknote rounded-lg p-5 text-white shadow-card">

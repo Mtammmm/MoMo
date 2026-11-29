@@ -6,7 +6,7 @@ import { Toaster } from './Toast';
 
 function Splash() {
   return (
-    <div className="banknote flex min-h-dvh flex-col items-center justify-center px-8 text-center text-white sm:min-h-[844px]">
+    <div className="splash-screen banknote flex min-h-[var(--app-h)] flex-col items-center justify-center px-8 text-center text-white">
       <div className="flex h-20 w-20 items-center justify-center rounded-xl bg-white text-4xl shadow-sheet" aria-hidden>🗓️</div>
       <h1 className="mt-5 text-display">Lên Kèo</h1>
       <p className="mt-1 text-body opacity-90">Rủ hội bạn đi chơi, MoMo lo phần còn lại</p>

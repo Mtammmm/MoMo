@@ -80,7 +80,7 @@ export default function KeoChatPage() {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col sm:min-h-[844px]">
+    <div className="flex min-h-[var(--app-h)] flex-col">
       <AppHeader
         title={outing.title}
         back="/keo"

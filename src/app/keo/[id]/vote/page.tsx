@@ -111,7 +111,7 @@ function VoteActions({ o, sel, place, onLock, locking, quorum }: {
   if (o.lockedSlot) return <ButtonLink href={`/keo/${o.id}/plan`}>Xem lịch trình</ButtonLink>;
   const slots: TimeSlot[] = [...sel].map((k) => { const [date, part] = k.split('|'); return { date, part: part as TimeSlot['part'] }; });
   return (
-    <div className="sticky bottom-0 -mx-4 space-y-2 border-t border-border bg-surface px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3">
+    <div className="sticky bottom-0 -mx-4 space-y-2 border-t border-border bg-surface px-4 pb-[max(12px,var(--sab))] pt-3">
       <Button disabled={!slots.length && !place} onClick={() => { submitVote(o.id, me, slots, place); toast('Đã gửi lựa chọn', 'success'); }}>
         {t('cta.submitVote')}
       </Button>

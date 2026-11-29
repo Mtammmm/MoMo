@@ -44,3 +44,126 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- Device frame (src/components/PhoneFrame.tsx) ---------- */
+/* Phone: full screen, the OS draws the status bar. */
+:root {
+  --status-h: 0px;
+  --app-h: 100dvh;
+  --sab: env(safe-area-inset-bottom, 0px);
+}
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.device-stage { position: fixed; inset: 0; }
+.device-wrap { height: 100%; }
+.device { height: 100%; }
+.device-screen {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg);
+  transform: translateZ(0); /* fixed children (sheets, toasts) are placed relative to the screen */
+  overflow: hidden;
+}
+.device-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.device-scroll::-webkit-scrollbar { display: none; }
+.device-status, .device-island, .device-home, .device-btn, .device-label, .device-caption { display: none; }
+
+/* Desktop: iPhone frame on a dark canvas, like an Xcode preview. */
+@media (min-width: 640px) {
+  :root {
+    --status-h: 50px;
+    --app-h: calc(844px - 50px);
+    --sab: 22px;
+  }
+  .device-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      radial-gradient(circle at 50% 35%, rgba(255, 255, 255, 0.06), transparent 60%),
+      #1e1e22;
+  }
+  .device-wrap {
+    height: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+  }
+  .device {
+    position: relative;
+    width: calc(390px + 24px);
+    height: calc(844px + 24px);
+    padding: 12px;
+    border-radius: 68px;
+    background: #0b0b0d;
+    box-shadow:
+      0 0 0 2px #3a3a3f,
+      0 0 0 4px #1a1a1d,
+      0 0 0 5px #55555c,
+      0 40px 90px rgba(0, 0, 0, 0.55);
+  }
+  .device-screen { border-radius: 56px; height: 844px; }
+  .device-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: var(--status-h);
+    padding: 6px 22px 0;
+    flex-shrink: 0;
+    color: var(--color-text);
+    background: var(--status-bg, transparent);
+    position: relative;
+    z-index: 80;
+  }
+  .device-island {
+    display: block;
+    position: absolute;
+    top: 11px;
+    left: 50%;
+    width: 124px;
+    height: 36px;
+    margin-left: -62px;
+    border-radius: 20px;
+    background: #000;
+    z-index: 90;
+  }
+  .device-home {
+    display: block;
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    width: 136px;
+    height: 5px;
+    margin-left: -68px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.85);
+    z-index: 90;
+    pointer-events: none;
+  }
+  .device-btn { display: block; position: absolute; width: 4px; border-radius: 2px; background: #2c2c30; box-shadow: inset 0 0 0 1px #4a4a50; }
+  .device-btn-action { left: -5px; top: 150px; height: 34px; }
+  .device-btn-vol-up { left: -5px; top: 210px; height: 62px; }
+  .device-btn-vol-down { left: -5px; top: 286px; height: 62px; }
+  .device-btn-power { right: -5px; top: 240px; height: 96px; }
+  .device-label { display: block; font-size: 12px; color: #9a9aa3; letter-spacing: 0.02em; }
+  .device-caption { display: block; font-size: 12px; color: #c9c9d1; }
+}
+
+@media (min-width: 640px) {
+  .device-status { background: var(--color-surface); }
+  .device-screen:has(.momo-sky) .device-status { background: #ffd3e8; }
+  .device-screen:has(.splash-screen) .device-status { background: #e0368f; color: #fff; }
+}
