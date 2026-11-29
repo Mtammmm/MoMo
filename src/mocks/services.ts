@@ -23,6 +23,8 @@ export interface BookingQuery {
   category: Category; city: string; date: string; partySize: number; maxPricePerPerson?: VND;
   /** Prototype extension: keep tour options to the place the group voted for. */
   placeId?: string;
+  /** Prototype extension: hotel stays are priced for this many nights. */
+  nights?: number;
 }
 export interface BookingService {
   search(q: BookingQuery): Promise<BookingOption[]>;
@@ -39,7 +41,7 @@ function applyFund(fn: (s: core.FundState) => core.FundState) {
 export const bookingService: BookingService = {
   async search(q) {
     await latency();
-    const found = catalog(q.category, q.city).filter(
+    const found = catalog(q.category, q.city, q.nights).filter(
       (o) =>
         o.seatsLeft >= q.partySize &&
         (q.maxPricePerPerson === undefined || o.pricePerPerson <= q.maxPricePerPerson) &&
