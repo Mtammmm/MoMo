@@ -210,6 +210,14 @@ const SCRIPTED_ONLY = process.env.NEXT_PUBLIC_DEMO_SCRIPTED === '1';
 
 async function runAgent(oid: string, text: string) {
   try {
+    // Clear planning picks ("rẻ nhất", "máy bay", "4★"…) are handled by the app directly: fast and deterministic.
+    const o = get().outings[oid];
+    const slot = o && o.status === 'inviting' && !missingInfo(o.confirmed).length ? nextPlanSlot(o) : null;
+    const pick = slot ? scriptedPick(o, slot, text.normalize('NFC').toLowerCase()) : undefined;
+    if (slot && pick) {
+      await chooseOption(oid, slot, pick);
+      return;
+    }
     if (!SCRIPTED_ONLY) {
       if (await llmAgent(oid, text)) return;
       systemNote(oid, 'Trợ lý AI đang bận, mình trả lời ở chế độ cơ bản');
@@ -245,6 +253,12 @@ function buildAgentRequest(oid: string, message: string): AgentRequest {
       confirmed: o.confirmed ?? {},
       choices: { transport: o.choices?.transport?.title, hotel: o.choices?.hotel?.title },
       nextPlanSlot: nextPlanSlot(o) ?? undefined,
+      planOptions: (() => {
+        const slot = nextPlanSlot(o);
+        if (!slot || o.status !== 'inviting') return [];
+        const opts = slot === 'transport' ? transportOptions(o.city) : catalog('hotel', o.city, nightsOf(o));
+        return opts.map((x) => ({ id: x.id, title: x.title, category: x.category, pricePerPerson: slot === 'transport' ? tripCost(x) : x.pricePerPerson }));
+      })(),
       itinerary: o.itinerary.map((i) => ({ day: i.day, start: i.start, title: i.title, category: i.category, estCostPerPerson: i.estCostPerPerson, bookable: i.bookable, booked: Boolean(i.bookingId) })),
       expenses: o.expenses.map((e) => ({ label: e.label, amount: e.amount, paidBy: e.paidBy, sharedBy: e.sharedBy })),
     },
@@ -508,10 +522,10 @@ function choiceCard(o: Outing, slot: PlanSlot): AgentCard {
           id: x.id,
           title: x.title,
           detail: slot === 'transport'
-            ? `${MODE[x.category] ?? ''} · khởi hành ${x.time}${x.category === 'flight' ? '' : ' · giá một chiều'}`
+            ? `${MODE[x.category] ?? ''} · khởi hành ${x.time}${x.category === 'flight' ? ' · khứ hồi' : ` · một chiều, đi + về ${formatVND(tripCost(x))}`}`
             : `Nhận phòng ${x.time} · còn ${x.seatsLeft} phòng`,
           price: x.pricePerPerson,
-          badge: x === opts.reduce((a, b) => (b.pricePerPerson < a.pricePerPerson ? b : a)) ? 'Rẻ nhất' : undefined,
+          badge: x === opts.reduce((a, b) => (tripCost(b) < tripCost(a) ? b : a)) ? 'Rẻ nhất' : undefined,
           action: { type: 'choose' as const, slot, optionId: x.id },
         })),
         { id: 'self', title: SELF[slot], detail: 'Không đặt qua MoMo', action: { type: 'choose' as const, slot, optionId: 'self' } },
@@ -529,10 +543,13 @@ async function offer(oid: string, slot: PlanSlot) {
     choiceCard(o, slot));
 }
 
+/** Cost per person for the whole trip: flights are round-trip fares, coaches/trains are one-way (×2). */
+const tripCost = (x: { category: Category; pricePerPerson: VND }) => (x.category === 'bus' || x.category === 'train' ? x.pricePerPerson * 2 : x.pricePerPerson);
+
 /** Script understanding of "rẻ nhất", "máy bay", "tàu", "4★"… while choosing transport / stay. */
 function scriptedPick(o: Outing, slot: PlanSlot, lower: string): string | undefined {
   const opts = slot === 'transport' ? transportOptions(o.city) : catalog('hotel', o.city, nightsOf(o));
-  const cheapest = (xs: typeof opts) => [...xs].sort((a, b) => a.pricePerPerson - b.pricePerPerson)[0]?.id;
+  const cheapest = (xs: typeof opts) => [...xs].sort((a, b) => tripCost(a) - tripCost(b))[0]?.id;
   if (/tự túc/.test(lower)) return 'self';
   if (slot === 'transport') {
     if (/máy bay|bay/.test(lower)) return cheapest(opts.filter((x) => x.category === 'flight'));

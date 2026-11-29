@@ -23,6 +23,8 @@ export const AgentRequest = z.object({
     confirmed: z.object({ destination: z.boolean(), members: z.boolean(), budget: z.boolean(), dates: z.boolean() }).partial().default({}),
     choices: z.object({ transport: z.string().optional(), hotel: z.string().optional() }).default({}),
     nextPlanSlot: z.enum(['transport', 'hotel']).optional(),
+    /** Options on the choice card the user is looking at (ids for choose_option). */
+    planOptions: z.array(z.object({ id: z.string(), title: z.string(), category, pricePerPerson: vnd })).max(10).default([]),
     itinerary: z.array(z.object({
       day: z.string(), start: z.string(), title: z.string(), category, estCostPerPerson: vnd, bookable: z.boolean(), booked: z.boolean(),
     })),
