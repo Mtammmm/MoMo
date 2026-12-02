@@ -14,9 +14,10 @@ import { t } from '@/i18n/vi';
 import { nameOf, patchOuting, pushChat, removeChat, updateChat, useKeo, type KeoState } from '@/store/keo';
 import { NEW_KEO_PLACES } from './seed';
 import { contributionsOf } from './fundCore';
+import { errorMessage, ServiceError } from './errors';
 import { catalog, isHCM, momoCanBook, transportOptions } from './catalog';
 import { INFO_LABEL, missingInfo } from '@/domain/steps';
-import { bookingService, groupFundService, notificationService, transferService } from './services';
+import { bookingService, findOption, groupFundService, notificationService, transferService } from './services';
 import { AgentResponse, type AgentAction, type AgentRequest } from '@/server/agent/schemas';
 
 /** [ASSUMPTION] spec K04: organiser can lock once ≥ 60% of members voted. */
@@ -24,7 +25,8 @@ export const LOCK_QUORUM = 0.6;
 const REMIND_WINDOW_MS = 12 * 3600_000; // spec 8.2: 1 reminder per person per 12h
 
 const get = () => useKeo.getState();
-const ORDER: OutingStatus[] = ['draft', 'inviting', 'voting', 'planned', 'booked', 'funding', 'ongoing', 'settling', 'done'];
+// Feedback 2026-12-02: the group fills the Quỹ Nhóm first, then bookings are paid from it (one source of money).
+const ORDER: OutingStatus[] = ['draft', 'inviting', 'voting', 'planned', 'funding', 'booked', 'ongoing', 'settling', 'done'];
 export const atLeast = (o: Outing, st: OutingStatus) => o.status !== 'cancelled' && ORDER.indexOf(o.status) >= ORDER.indexOf(st);
 const href = (oid: string, p = '') => `/keo/${oid}${p ? `/${p}` : ''}`;
 
@@ -119,7 +121,7 @@ function markCards(oid: string, match: (a: CardAction) => boolean) {
 
 const itineraryCard = (o: Outing): AgentCard =>
   card('itinerary', 'Lịch trình dự kiến', `Dự kiến ${formatVND(estPerPerson(o.itinerary))}/người · Ngân sách ${formatVND(o.budgetPerPerson)}/người`, {
-    primary: { label: 'Xem & đặt', action: { type: 'nav', href: href(o.id, 'plan') } },
+    primary: { label: 'Xem & chọn suất', action: { type: 'nav', href: href(o.id, 'plan') } },
     secondary: { label: 'Rẻ hơn', action: { type: 'say', text: 'Rẻ hơn' } },
   });
 
@@ -292,8 +294,24 @@ async function llmAgent(oid: string, text: string): Promise<boolean> {
   if (!res.ok) throw new Error(`agent ${res.status}`);
   const parsed = AgentResponse.safeParse(await res.json());
   if (!parsed.success) throw new Error('agent output');
-  await applyAgentResponse(oid, parsed.data);
+  await applyAgentResponse(oid, keepClaimsTrue(oid, text, parsed.data));
   return true;
+}
+
+/**
+ * Small free models sometimes say "mình đã đổi điểm đến sang X" without calling update_outing.
+ * When the reply claims a destination change that the user's message asked for, add the action so the claim is true.
+ */
+function keepClaimsTrue(oid: string, text: string, r: AgentResponse): AgentResponse {
+  const o = get().outings[oid];
+  if (!o) return r;
+  // "đi Ba Lan mà, sao lại Đà Nẵng": skip the current city so the new one is found.
+  const dest = detectDestination(text.normalize('NFC').replace(new RegExp(o.city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu'), ' '));
+  if (!dest || atLeast(o, 'planned') || dest.toLowerCase() === o.city.toLowerCase()) return r;
+  if (r.actions.some((a) => a.type === 'update_outing' && a.city)) return r;
+  const reply = r.reply.normalize('NFC').toLowerCase();
+  if (!reply.includes(dest.toLowerCase()) || !/đổi|chuyển/.test(reply)) return r;
+  return { ...r, actions: [{ type: 'update_outing', city: dest, title: `Đi ${dest}` }, ...r.actions] };
 }
 
 const SCREEN_CARD: Record<'vote' | 'plan' | 'book' | 'split', [AgentCard['kind'], string, string]> = {
@@ -328,6 +346,8 @@ function applyOutingUpdate(oid: string, a: Extract<AgentAction, { type: 'update_
   const from = a.dateFrom ?? o.dateRange.from;
   const to = a.dateTo && a.dateTo >= from ? a.dateTo : a.dateFrom ? from : o.dateRange.to;
   const datesChanged = from !== o.dateRange.from || to !== o.dateRange.to;
+  // "Đà Nẵng, Việt Nam" → "Đà Nẵng": the app is Vietnamese, the country is implied.
+  if (a.city) a = { ...a, city: a.city.replace(/,\s*(việt nam|vietnam|vn)\s*$/i, '').trim() };
   patchOuting(oid, {
     ...(a.title ? { title: a.title } : {}),
     ...(a.city ? { city: a.city } : {}),
@@ -346,7 +366,15 @@ function applyOutingUpdate(oid: string, a: Extract<AgentAction, { type: 'update_
   // Leave the intake step only once all four basics are known.
   patchOuting(oid, { confirmed, status: o.status === 'draft' && !missingInfo(confirmed).length ? 'inviting' : get().outings[oid].status });
   if (a.city && a.city !== o.city && !atLeast(o, 'planned')) {
-    useKeo.setState((st) => ({ pollPlaces: { ...st.pollPlaces, [oid]: [] }, votes: st.votes.filter((v) => v.outingId !== oid) }));
+    // New destination before the plan is locked: old transport, stay, places and votes no longer apply.
+    // Go back to the planning steps (transport → stay → places).
+    useKeo.setState((st) => ({
+      pollPlaces: { ...st.pollPlaces, [oid]: [] },
+      votes: st.votes.filter((v) => v.outingId !== oid),
+      availability: st.availability.filter((x) => x.outingId !== oid),
+    }));
+    patchOuting(oid, (cur) => ({ choices: undefined, status: cur.status === 'voting' ? 'inviting' : cur.status }));
+    if (o.status === 'voting') systemNote(oid, 'Đổi điểm đến: bình chọn cũ được huỷ, mình lên kế hoạch lại từ phương tiện');
   }
   if (datesChanged) {
     // Old availability no longer matches the dates: everyone picks again.
@@ -474,10 +502,11 @@ async function scriptedAgent(oid: string, text: string) {
     }
     case 'voting': return tallyReply(oid);
     case 'planned':
-      return agentSay(oid, 'Lịch trình đã sẵn sàng. Những mục có tag "Đặt được trên MoMo" bạn đặt luôn được nha.', itineraryCard(o));
-    case 'booked':
+      return agentSay(oid, 'Lịch trình đã sẵn sàng. Bạn chọn suất cho các mục "Đặt được trên MoMo" (chưa trừ tiền), rồi tạo Quỹ Nhóm để cả hội góp. Đủ quỹ là mình thanh toán đặt chỗ bằng quỹ.', itineraryCard(o));
     case 'funding':
-      return agentSay(oid, o.fundId ? 'Đây là tình hình quỹ nhóm:' : 'Đặt xong rồi! Tạo Quỹ Nhóm để cả hội góp tiền chi tiêu trong chuyến nhé.', fundCard(o));
+      return agentSay(oid, pendingBookings(o).length ? `Quỹ cần ${formatVND(pendingTotal(o))} để thanh toán đặt chỗ. Đây là tình hình quỹ:` : 'Đây là tình hình quỹ nhóm:', fundCard(o));
+    case 'booked':
+      return agentSay(oid, 'Đặt chỗ đã thanh toán xong bằng quỹ. Tới ngày đi thì bấm "Bắt đầu chuyến đi" nha.', fundCard(o));
     case 'ongoing':
       return agentSay(oid, 'Có khoản nào phát sinh cứ nhắn mình kiểu "ăn tối 1tr2, Hà trả", mình ghi và chia giúp.');
     case 'settling': {
@@ -803,7 +832,10 @@ async function announceItinerary(oid: string, lead: string) {
   const o = get().outings[oid];
   const est = estPerPerson(o.itinerary);
   const bookable = o.itinerary.filter((i) => i.bookable && !i.bookingId).length;
-  await agentSay(oid, `${lead}: ${o.itinerary.length} hoạt động, dự kiến ${formatVND(est)}/người.${bookable ? ` ${bookable} mục đặt được ngay trên MoMo.` : ''}`, itineraryCard(o));
+  await agentSay(oid,
+    `${lead}: ${o.itinerary.length} hoạt động, dự kiến ${formatVND(est)}/người.` +
+      (bookable ? ` ${bookable} mục đặt được trên MoMo: bạn chọn suất trước (chưa trừ tiền), cả nhóm góp Quỹ Nhóm, đủ quỹ thì thanh toán một lần bằng quỹ.` : ''),
+    itineraryCard(o));
   if (est > o.budgetPerPerson) await agentSay(oid, t('agent.overBudgetAsk', { amount: formatVND(est - o.budgetPerPerson) }));
 }
 
@@ -818,14 +850,14 @@ export function draftItinerary(o: Outing): ItineraryItem[] {
     const [d0, d1 = d0] = days;
     const last = days[days.length - 1];
     return [
-      item({ day: d0, start: '06:00', end: '13:00', title: 'Xe khách TP.HCM → Đà Lạt', category: 'bus', estCostPerPerson: 300000, bookable: true }),
+      item({ day: d0, start: '06:00', end: '13:00', title: 'Xe khách TP.HCM → Đà Lạt', category: 'bus', estCostPerPerson: 300000, bookable: true, estSource: 'momo' }),
       // TODO(open): confirm MoMo still sells hotel stays (spec section 1).
-      item({ day: d0, start: '14:00', title: 'Nhận phòng homestay', category: 'hotel', estCostPerPerson: 350000, bookable: true }),
-      item({ day: d0, start: '18:30', title: 'Lẩu gà lá é', category: 'food', estCostPerPerson: 150000, bookable: false }),
-      item({ day: d1, start: '05:00', title: place?.name ?? 'Tour trong ngày', category: 'tour', placeId: place?.id, estCostPerPerson: place?.estCostPerPerson ?? 400000, bookable: true }),
-      item({ day: d1, start: '12:30', title: 'Cà phê view đồi', category: 'cafe', estCostPerPerson: 80000, bookable: false }),
-      item({ day: d1, start: '19:00', title: 'Chợ đêm Đà Lạt', category: 'food', estCostPerPerson: 120000, bookable: false }),
-      item({ day: last, start: '13:00', end: '20:00', title: 'Xe khách Đà Lạt → TP.HCM', category: 'bus', estCostPerPerson: 300000, bookable: true }),
+      item({ day: d0, start: '14:00', title: 'Nhận phòng homestay', category: 'hotel', estCostPerPerson: 350000, bookable: true, estSource: 'momo' }),
+      item({ day: d0, start: '18:30', title: 'Lẩu gà lá é', category: 'food', estCostPerPerson: 150000, bookable: false, estSource: 'estimate' }),
+      item({ day: d1, start: '05:00', title: place?.name ?? 'Tour trong ngày', category: 'tour', placeId: place?.id, estCostPerPerson: place?.estCostPerPerson ?? 400000, bookable: true, estSource: 'ref' }),
+      item({ day: d1, start: '12:30', title: 'Cà phê view đồi', category: 'cafe', estCostPerPerson: 80000, bookable: false, estSource: 'estimate' }),
+      item({ day: d1, start: '19:00', title: 'Chợ đêm Đà Lạt', category: 'food', estCostPerPerson: 120000, bookable: false, estSource: 'estimate' }),
+      item({ day: last, start: '13:00', end: '20:00', title: 'Xe khách Đà Lạt → TP.HCM', category: 'bus', estCostPerPerson: 300000, bookable: true, estSource: 'momo' }),
     ].sort(byTime);
   }
   // Anywhere else: internet-suggested places are "tự túc" unless a MoMo service sells them;
@@ -840,21 +872,21 @@ export function draftItinerary(o: Outing): ItineraryItem[] {
   if (away) {
     if (tr && tr.optionId !== 'self') {
       const roundTrip = tr.category === 'flight';
-      out.push(item({ day: days[0], start: tr.time ?? '06:00', title: roundTrip ? tr.title : `Đi: ${tr.title}`, category: tr.category, estCostPerPerson: tr.pricePerPerson, bookable: true, optionId: tr.optionId }));
+      out.push(item({ day: days[0], start: tr.time ?? '06:00', title: roundTrip ? tr.title : `Đi: ${tr.title}`, category: tr.category, estCostPerPerson: tr.pricePerPerson, bookable: true, optionId: tr.optionId, estSource: 'momo' }));
       if (!roundTrip && days.length > 1) {
-        out.push(item({ day: last, start: '13:00', title: `Về: ${tr.title.replace(/TP\.HCM → (.+)$|Sài Gòn → (.+)$/, (_m, a, b) => `${a ?? b} → TP.HCM`)}`, category: tr.category, estCostPerPerson: tr.pricePerPerson, bookable: true, optionId: tr.optionId }));
+        out.push(item({ day: last, start: '13:00', title: `Về: ${tr.title.replace(/TP\.HCM → (.+)$|Sài Gòn → (.+)$/, (_m, a, b) => `${a ?? b} → TP.HCM`)}`, category: tr.category, estCostPerPerson: tr.pricePerPerson, bookable: true, optionId: tr.optionId, estSource: 'momo' }));
       }
     } else if (tr) {
       out.push(item({ day: days[0], start: '06:00', title: `Di chuyển tới ${o.city} (tự túc)`, category: 'other', estCostPerPerson: 0, bookable: false }));
     } else if (momoCanBook('flight', o.city)) {
       const f = catalog('flight', o.city)[0];
-      out.push(item({ day: days[0], start: f.time, title: f.title, category: 'flight', estCostPerPerson: f.pricePerPerson, bookable: true, optionId: f.id }));
+      out.push(item({ day: days[0], start: f.time, title: f.title, category: 'flight', estCostPerPerson: f.pricePerPerson, bookable: true, optionId: f.id, estSource: 'momo' }));
     }
   }
   const ho = o.choices?.hotel;
   if (away && days.length > 1) {
     if (ho && ho.optionId !== 'self') {
-      out.push(item({ day: days[0], start: '14:00', title: ho.title, category: 'hotel', estCostPerPerson: ho.pricePerPerson, bookable: true, optionId: ho.optionId }));
+      out.push(item({ day: days[0], start: '14:00', title: ho.title, category: 'hotel', estCostPerPerson: ho.pricePerPerson, bookable: true, optionId: ho.optionId, estSource: 'momo' }));
     } else {
       out.push(item({ day: days[0], start: '14:00', title: `Chỗ ở tại ${o.city} (tự túc)`, category: 'hotel', estCostPerPerson: 0, bookable: false }));
     }
@@ -862,15 +894,16 @@ export function draftItinerary(o: Outing): ItineraryItem[] {
   out.push(item({
     day, start: away && day === days[0] ? '16:00' : start, title: place?.name ?? 'Hoạt động chính', category: place?.category ?? 'other', placeId: place?.id,
     estCostPerPerson: place?.estCostPerPerson ?? 0, bookable: place ? momoCanBook(place.category, o.city) : false,
+    estSource: place && momoCanBook(place.category, o.city) ? 'momo' : 'ref',
   }));
   if (!away) {
-    if (place?.category === 'cinema') out.push(item({ day, start: addMinutes(start, 150), title: 'Ăn tối gần rạp', category: 'food', estCostPerPerson: 120000, bookable: false }));
-    if (place?.category !== 'cafe') out.push(item({ day, start: addMinutes(start, 240), title: 'Cà phê tán gẫu', category: 'cafe', estCostPerPerson: 50000, bookable: false }));
+    if (place?.category === 'cinema') out.push(item({ day, start: addMinutes(start, 150), title: 'Ăn tối gần rạp', category: 'food', estCostPerPerson: 120000, bookable: false, estSource: 'estimate' }));
+    if (place?.category !== 'cafe') out.push(item({ day, start: addMinutes(start, 240), title: 'Cà phê tán gẫu', category: 'cafe', estCostPerPerson: 50000, bookable: false, estSource: 'estimate' }));
   }
   // Other places from the poll are kept as optional extras on the following days.
   if (away) {
     const extras = (s.pollPlaces[o.id] ?? []).filter((id) => id !== place?.id).map((id) => s.places[id]).filter(Boolean);
-    extras.forEach((p, i) => out.push(item({ day: days[Math.min(i + 1, days.length - 1)], start: '10:00', title: p.name, category: p.category, placeId: p.id, estCostPerPerson: p.estCostPerPerson, bookable: momoCanBook(p.category, o.city) })));
+    extras.forEach((p, i) => out.push(item({ day: days[Math.min(i + 1, days.length - 1)], start: '10:00', title: p.name, category: p.category, placeId: p.id, estCostPerPerson: p.estCostPerPerson, bookable: momoCanBook(p.category, o.city), estSource: 'ref' })));
   }
   return out.sort(byTime);
 }
@@ -885,9 +918,9 @@ async function cheaper(oid: string) {
       if (it.bookable) {
         const opts = await bookingService.search({ category: it.category, city: o.city, date: it.day, partySize: o.memberIds.length, placeId: it.placeId, nights: nightsOf(o) });
         const cheapest = opts[0];
-        return cheapest && cheapest.pricePerPerson < it.estCostPerPerson ? { ...it, estCostPerPerson: cheapest.pricePerPerson } : it;
+        return cheapest && cheapest.pricePerPerson < it.estCostPerPerson ? { ...it, estCostPerPerson: cheapest.pricePerPerson, optionId: cheapest.id, estSource: 'momo' as const } : it;
       }
-      return { ...it, estCostPerPerson: Math.round((it.estCostPerPerson * 0.8) / 10000) * 10000 };
+      return { ...it, estCostPerPerson: Math.round((it.estCostPerPerson * 0.8) / 10000) * 10000, estSource: 'estimate' as const };
     })),
   );
   patchOuting(oid, { itinerary: next });
@@ -901,7 +934,7 @@ async function addCafe(oid: string) {
   const last = o.itinerary[o.itinerary.length - 1];
   await tool(oid, 'Đang tìm quán cà phê…', () => sleep(700));
   patchOuting(oid, {
-    itinerary: [...o.itinerary, item({ day: last?.day ?? o.dateRange.to, start: '15:30', title: 'Cà phê thư giãn', category: 'cafe', estCostPerPerson: 70000, bookable: false })].sort(byTime),
+    itinerary: [...o.itinerary, item({ day: last?.day ?? o.dateRange.to, start: '15:30', title: 'Cà phê thư giãn', category: 'cafe', estCostPerPerson: 70000, bookable: false, estSource: 'estimate' })].sort(byTime),
   });
   await announceItinerary(oid, 'Đã thêm một quán cà phê');
 }
@@ -910,48 +943,54 @@ export function updateItineraryItem(oid: string, itemId: string, patch: Partial<
   patchOuting(oid, (o) => ({ itinerary: o.itinerary.map((i) => (i.id === itemId ? { ...i, ...patch } : i)).sort(byTime) }));
 }
 
-// ---------------- booking (prepare_booking → ConfirmSheet → confirm) ----------------
+// ---------------- booking: choose now, pay from the group fund later ----------------
+// Feedback 2026-12-02: money must come from one source. The organiser picks options (no payment),
+// the group fills the Quỹ Nhóm, then the organiser pays every booking from the fund in one confirmation.
 
-export async function prepareBooking(oid: string, optionId: string) {
-  const o = get().outings[oid];
-  return bookingService.hold(optionId, o.memberIds.length);
+export interface PendingBooking { item: ItineraryItem; total: VND; }
+
+/** Items picked on the Đặt chỗ screen that are not paid yet. */
+export function pendingBookings(o: Outing): PendingBooking[] {
+  return o.itinerary
+    .filter((i) => i.bookable && i.optionId && !i.bookingId && !i.selfArranged)
+    .map((item) => ({ item, total: item.estCostPerPerson * o.memberIds.length }));
+}
+export const pendingTotal = (o: Outing) => pendingBookings(o).reduce((a, p) => a + p.total, 0);
+
+/** Organiser picks an option for a bookable item. Nothing is paid here. */
+export function selectOption(oid: string, itemId: string, option: BookingOption) {
+  patchOuting(oid, (o) => ({
+    itinerary: o.itinerary.map((i) => (i.id === itemId ? { ...i, optionId: option.id, estCostPerPerson: option.pricePerPerson, estSource: 'momo' as const, selfArranged: false } : i)),
+  }));
+  syncFundTarget(oid);
 }
 
-/** Runs only from ConfirmSheet. */
-export async function confirmBooking(oid: string, itemId: string, option: BookingOption, holdId: string, source: PaySource) {
-  const s = get();
-  const o = s.outings[oid];
-  const payerId = s.currentUserId;
-  const { bookingId, code } = await bookingService.confirm(holdId, { userId: payerId, source });
-  const total = option.pricePerPerson * o.memberIds.length;
-  useKeo.setState((st) => ({
-    bookings: { ...st.bookings, [bookingId]: { bookingId, code, optionId: option.id, outingId: oid, itemId, total, payerId, source } },
-  }));
-  patchOuting(oid, (cur) => ({
-    itinerary: cur.itinerary.map((i) => (i.id === itemId ? { ...i, bookingId, estCostPerPerson: option.pricePerPerson } : i)),
-    expenses: [...cur.expenses, {
-      id: uid('ex'), label: option.title, amount: total, paidBy: source === 'wallet' ? payerId : FUND_ID,
-      sharedBy: 'all', category: expenseCategoryOf(option.category),
-    }],
-  }));
-  const after = get().outings[oid];
-  const allBooked = after.itinerary.filter((i) => i.bookable).every((i) => i.bookingId);
-  if (allBooked && after.status === 'planned') patchOuting(oid, { status: 'booked' });
-  void (async () => {
-    await agentSay(oid, `Đã đặt ${option.title} (${option.time}). Mã đặt chỗ: ${code}.`,
-      card('booking', t('status.booked'), `${option.title} · ${formatVND(total)}`, { state: 'confirmed', primary: { label: 'Xem đặt chỗ', action: { type: 'nav', href: href(oid, 'book') } } }));
-    if (allBooked && !after.fundId) {
-      await agentSay(oid, 'Đặt xong hết rồi! Tạo Quỹ Nhóm để cả hội góp tiền cho chi tiêu trong chuyến nhé.', fundCard(get().outings[oid]));
-    }
-  })();
-  return { code, bookingId };
+/** "Để tự túc": the item stays in the plan but is not booked through MoMo. */
+export function setSelfArranged(oid: string, itemId: string, self: boolean) {
+  patchOuting(oid, (o) => ({ itinerary: o.itinerary.map((i) => (i.id === itemId ? { ...i, selfArranged: self } : i)) }));
+  syncFundTarget(oid);
 }
 
-// ---------------- fund ----------------
+/** What the fund has to cover: bookings picked on MoMo + spending during the trip. */
+export function fundBreakdown(o: Outing): { bookings: VND; onTrip: VND } {
+  const n = o.memberIds.length;
+  const viaMoMo = (i: ItineraryItem) => i.bookable && Boolean(i.optionId) && !i.selfArranged;
+  return {
+    bookings: o.itinerary.filter(viaMoMo).reduce((a, i) => a + i.estCostPerPerson, 0) * n,
+    onTrip: o.itinerary.filter((i) => !viaMoMo(i)).reduce((a, i) => a + i.estCostPerPerson, 0) * n,
+  };
+}
 
 export function fundTarget(o: Outing): VND {
-  const perPerson = o.itinerary.filter((i) => !i.bookable).reduce((a, i) => a + i.estCostPerPerson, 0);
-  return Math.max(100_000, Math.ceil((perPerson * o.memberIds.length) / 10_000) * 10_000);
+  const { bookings, onTrip } = fundBreakdown(o);
+  return Math.max(100_000, Math.ceil((bookings + onTrip) / 10_000) * 10_000);
+}
+
+function syncFundTarget(oid: string) {
+  const o = get().outings[oid];
+  const f = o?.fundId ? get().funds[o.fundId] : undefined;
+  if (!f || !f.open) return;
+  useKeo.setState((s) => ({ funds: { ...s.funds, [f.id]: { ...f, target: fundTarget(o) } } }));
 }
 
 export function fundSharePerPerson(o: Outing): VND {
@@ -960,16 +999,85 @@ export function fundSharePerPerson(o: Outing): VND {
   return Math.ceil(target / o.memberIds.length / 1000) * 1000;
 }
 
+/**
+ * Runs only from ConfirmSheet: pays every picked booking from the Quỹ Nhóm in one go.
+ * Needs the fund balance to cover all of them; items that fail (e.g. sold out) are reported, the rest go through.
+ */
+export async function payBookingsFromFund(oid: string) {
+  const s = get();
+  const o = s.outings[oid];
+  const me = s.currentUserId;
+  if (me !== o.organiserId) throw new ServiceError('NOT_OWNER');
+  const fundId = o.fundId;
+  if (!fundId) throw new ServiceError('NOT_FOUND');
+  const pend = pendingBookings(o);
+  if (!pend.length) return;
+  if (s.funds[fundId].balance < pend.reduce((a, p) => a + p.total, 0)) throw new ServiceError('INSUFFICIENT');
+  const n = o.memberIds.length;
+  const done: string[] = [];
+  const failed: string[] = [];
+  for (const { item } of pend) {
+    try {
+      // Refresh availability, then hold and pay from the fund.
+      await bookingService.search({ category: item.category, city: o.city, date: item.day, partySize: n, placeId: item.placeId, nights: nightsOf(o) });
+      const hold = await bookingService.hold(item.optionId!, n);
+      const { bookingId, code } = await bookingService.confirm(hold.holdId, { userId: me, source: { fundId } });
+      const opt = findOption(item.optionId!);
+      useKeo.setState((st) => ({
+        bookings: { ...st.bookings, [bookingId]: { bookingId, code, optionId: item.optionId!, outingId: oid, itemId: item.id, total: hold.total, payerId: me, source: { fundId } } },
+      }));
+      patchOuting(oid, (cur) => ({
+        itinerary: cur.itinerary.map((i) => (i.id === item.id ? { ...i, bookingId } : i)),
+        expenses: [...cur.expenses, { id: uid('ex'), label: opt?.title ?? item.title, amount: hold.total, paidBy: FUND_ID, sharedBy: 'all', category: expenseCategoryOf(item.category) }],
+      }));
+      done.push(`${opt?.title ?? item.title} · mã ${code}`);
+    } catch (e) {
+      failed.push(`${item.title}: ${errorMessage(e)}`);
+    }
+  }
+  if (!failed.length) patchOuting(oid, { status: 'booked' });
+  void agentSay(oid,
+    (done.length ? `Đã thanh toán ${done.length} mục bằng Quỹ Nhóm:\n${done.map((d) => `• ${d}`).join('\n')}` : '') +
+      (failed.length ? `\nChưa đặt được: ${failed.join('; ')}. Bạn chọn suất khác ở màn Đặt chỗ nha.` : '\nĐặt xong hết rồi! Tới ngày đi thì bấm "Bắt đầu chuyến đi" nha.'),
+    card('booking', failed.length ? 'Đặt chỗ chưa xong' : t('status.booked'), `${done.length} mục đã thanh toán từ quỹ`, {
+      state: failed.length ? 'failed' : 'confirmed', primary: { label: 'Xem đặt chỗ', action: { type: 'nav', href: href(oid, 'book') } },
+    }));
+  if (failed.length && !done.length) throw new Error(failed[0]);
+}
+
+/**
+ * "Nhờ AI đặt bàn" (like Grab Dine Out). No money moves: the group pays at the restaurant.
+ * TODO(open): needs a MoMo for Business feature so restaurants can accept table bookings through MoMo. Mocked here.
+ */
+export async function reserveTable(oid: string, itemId: string) {
+  const o = get().outings[oid];
+  const it = o.itinerary.find((i) => i.id === itemId);
+  if (!it) return;
+  const n = o.memberIds.length;
+  await tool(oid, `Đang liên hệ "${it.title}" để giữ bàn…`, () => sleep(1300));
+  const code = `BAN${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+  patchOuting(oid, (cur) => ({ itinerary: cur.itinerary.map((i) => (i.id === itemId ? { ...i, reservation: { code, partySize: n } } : i)) }));
+  void agentSay(oid, `Quán đã xác nhận giữ bàn ${n} người lúc ${it.start}, ${formatDate(it.day)} cho "${it.title}". Mã giữ bàn ${code}. Không cần cọc, cả nhóm thanh toán tại quán (có thể trả bằng Quỹ Nhóm) nha.`);
+  return code;
+}
+
+// ---------------- fund ----------------
+
 /** Organiser tap (spec 8.2 create_fund). */
 export async function createFundForOuting(oid: string) {
   const o = get().outings[oid];
   const fund = await groupFundService.create({ ownerId: o.organiserId, name: o.title, target: fundTarget(o), memberIds: o.memberIds, outingId: oid });
   patchOuting(oid, (cur) => ({ fundId: fund.id, status: atLeast(cur, 'funding') ? cur.status : 'funding' }));
   const share = fundSharePerPerson(get().outings[oid]);
+  const { bookings, onTrip } = fundBreakdown(get().outings[oid]);
   for (const u of o.memberIds) {
     if (u !== o.organiserId) notificationService.push(u, { title: 'Quỹ nhóm mới', body: `Góp ${formatVND(share)} vào quỹ "${fund.name}" nha`, deepLink: href(oid, 'fund') });
   }
-  void agentSay(oid, `Đã tạo Quỹ Nhóm "${fund.name}", mục tiêu ${formatVND(fund.target ?? 0)} (mỗi người ${formatVND(share)}). ${t('fund.transparency')}`, fundCard(get().outings[oid]));
+  void agentSay(oid,
+    `Đã tạo Quỹ Nhóm "${fund.name}", mục tiêu ${formatVND(fund.target ?? 0)}` +
+      (bookings ? ` (đặt chỗ qua MoMo ${formatVND(bookings)} + chi tiêu trong chuyến ${formatVND(onTrip)})` : '') +
+      `, mỗi người góp ${formatVND(share)}. ${bookings ? 'Đủ tiền đặt chỗ là mình thanh toán bằng quỹ luôn. ' : ''}${t('fund.transparency')}`,
+    fundCard(get().outings[oid]));
   return fund;
 }
 
@@ -982,6 +1090,13 @@ export async function contributeToFund(oid: string, amount: VND) {
   await groupFundService.contribute(o.fundId, me, amount);
   systemNote(oid, `${nameOf(me)} đã góp ${formatVND(amount)} vào quỹ`);
   if (me !== o.organiserId) notificationService.push(o.organiserId, { title: 'Có người góp quỹ', body: `${nameOf(me)} vừa góp ${formatVND(amount)}`, deepLink: href(oid, 'fund') });
+  const after = get().outings[oid];
+  const due = pendingTotal(after);
+  const bal = get().funds[after.fundId!].balance;
+  if (due && bal >= due && bal - amount < due) {
+    void agentSay(oid, `Quỹ đã đủ ${formatVND(due)} để thanh toán đặt chỗ. ${nameOf(after.organiserId)} xác nhận thanh toán bằng quỹ ở màn Đặt chỗ nha.`,
+      card('booking', 'Sẵn sàng thanh toán đặt chỗ', `${pendingBookings(after).length} mục · ${formatVND(due)} từ Quỹ Nhóm`, { primary: { label: 'Thanh toán bằng quỹ', action: { type: 'nav', href: href(oid, 'book') } } }));
+  }
 }
 
 function rateLimited(kind: string, oid: string, userIds: UserId[]): { send: UserId[]; skipped: UserId[] } {
@@ -1162,10 +1277,10 @@ export function cancelKeo(oid: string) {
 export function stepOf(status: OutingStatus): number {
   switch (status) {
     case 'planned': return 1;
-    case 'booked': return 2;
-    case 'funding':
+    case 'funding': return 2;
+    case 'booked': return 3;
     case 'ongoing':
-    case 'settling': return 3;
+    case 'settling':
     case 'done': return 4;
     default: return 0;
   }
@@ -1179,12 +1294,13 @@ export function nextActionLabel(o: Outing, s: KeoState): string {
       const n = o.memberIds.length - votersOf(s.availability, s.votes, o.id).length;
       return n ? `${n} người chưa vote` : 'Đủ phiếu, chốt kèo thôi';
     }
-    case 'planned': return 'Xem lịch trình & đặt chỗ';
-    case 'booked': return 'Tạo quỹ nhóm';
+    case 'planned': return 'Chọn suất đặt chỗ & tạo quỹ';
     case 'funding': {
       const n = membersNotContributed(o, s).length;
+      if (pendingBookings(o).length && o.fundId && (s.funds[o.fundId]?.balance ?? 0) >= pendingTotal(o)) return 'Đủ quỹ: thanh toán đặt chỗ';
       return n ? `${n} người chưa góp quỹ` : 'Quỹ đã đủ';
     }
+    case 'booked': return 'Đã đặt xong, chờ ngày đi';
     case 'ongoing': return 'Đang đi chơi';
     case 'settling': {
       const n = s.requests.filter((r) => r.outingId === o.id && r.kind === 'debt' && r.status !== 'paid').length;

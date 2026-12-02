@@ -5,10 +5,10 @@ import { cx } from '@/lib/util';
 import { stepOf } from '@/mocks/flow';
 import { Check } from './icons';
 
-export const STEPS = ['Hẹn', 'Lên lịch', 'Đặt', 'Góp & chia', 'Tổng kết'] as const;
+export const STEPS = ['Hẹn', 'Lên lịch', 'Góp quỹ', 'Đặt chỗ', 'Chia & tổng kết'] as const;
 
 function pathFor(i: number, status: OutingStatus) {
-  return ['vote', 'plan', 'book', status === 'settling' || status === 'done' ? 'split' : 'fund', 'recap'][i];
+  return ['vote', 'plan', 'fund', 'book', status === 'done' ? 'recap' : 'split'][i];
 }
 
 type StepState = 'todo' | 'active' | 'done';

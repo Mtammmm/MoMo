@@ -36,11 +36,11 @@ export function stepGuide(status: OutingStatus, missing: InfoKey[], hasPollPlace
     case 'voting':
       return 'BƯỚC 3 – BÌNH CHỌN. Cả nhóm đang vote giờ rảnh và chỗ đi. Dùng tally_votes; đủ 60% thì suggest_lock (người tạo kèo tự bấm chốt). Chưa lên lịch trình, chưa đặt vé.';
     case 'planned':
-      return 'BƯỚC 4 – LỊCH TRÌNH & ĐẶT CHỖ. Đã chốt. Lịch trình đã có; những mục "Đặt được trên MoMo" (vé máy bay, vé phim, tour, xe…) người tạo kèo tự đặt ở màn Đặt chỗ (show_card book). Bạn không tự đặt. Có thể make_cheaper nếu được nhờ.';
-    case 'booked':
-      return 'BƯỚC 5 – QUỸ NHÓM. Đã đặt xong. Hướng dẫn tạo Quỹ Nhóm để góp tiền chi tiêu chung (show_card fund).';
+      return 'BƯỚC 5 – CHỌN SUẤT. Đã chốt và có lịch trình. Người tạo kèo chọn suất cho các mục "Đặt được trên MoMo" ở màn Đặt chỗ: chỉ chọn, CHƯA trả tiền (show_card book). Sau đó tạo Quỹ Nhóm để cả hội góp (show_card fund). Có thể make_cheaper nếu được nhờ.';
     case 'funding':
-      return 'BƯỚC 5 – GÓP QUỸ. Nhắc mọi người góp quỹ (send_reminders fund) nếu cần; trả lời về số dư quỹ.';
+      return 'BƯỚC 6 – GÓP QUỸ. Cả nhóm góp Quỹ Nhóm; mục tiêu gồm tiền đặt chỗ đã chọn + chi tiêu trong chuyến. Khi quỹ đủ, người tạo kèo tự xác nhận thanh toán đặt chỗ bằng quỹ ở màn Đặt chỗ (bạn không thanh toán). Nhắc góp bằng send_reminders fund nếu cần.';
+    case 'booked':
+      return 'BƯỚC 7 – ĐÃ ĐẶT. Đặt chỗ đã thanh toán bằng quỹ. Chúc đi vui; tới ngày đi người tạo kèo bấm "Bắt đầu chuyến đi".';
     case 'ongoing':
       return 'BƯỚC 6 – ĐANG ĐI CHƠI. Ghi khoản chi phát sinh bằng add_expense.';
     case 'settling':

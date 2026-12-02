@@ -17,6 +17,15 @@ describe('MoMo booking catalog (what can be booked inside MoMo)', () => {
     expect(new Set(transportOptions('Ba Lan').map((o) => o.category))).toEqual(new Set(['flight']));
   });
 
+  it('lists coaches first for Đà Lạt, however the city is written', () => {
+    for (const city of ['Đà Lạt', 'Đà Lạt, Lâm Đồng', 'đà lạt']) {
+      const opts = transportOptions(city);
+      expect(opts.filter((o) => o.category === 'bus').length).toBeGreaterThanOrEqual(4);
+      expect(opts[0].category).toBe('bus');
+      expect(opts.some((o) => o.category === 'flight')).toBe(true);
+    }
+  });
+
   it('prices hotel stays for the number of nights', () => {
     const two = catalog('hotel', 'Ba Lan', 2);
     const four = catalog('hotel', 'Ba Lan', 4);

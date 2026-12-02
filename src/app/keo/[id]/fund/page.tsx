@@ -10,7 +10,7 @@ import { errorMessage } from '@/mocks/errors';
 import { contributionsOf } from '@/mocks/fundCore';
 import { groupFundService } from '@/mocks/services';
 import {
-  atLeast, contributeToFund, createFundForOuting, finishOuting, fundSharePerPerson, fundTarget, remindFund, startOuting,
+  atLeast, contributeToFund, createFundForOuting, finishOuting, fundBreakdown, fundSharePerPerson, fundTarget, pendingBookings, pendingTotal, remindFund, startOuting,
 } from '@/mocks/flow';
 import { ConfirmSheet } from '@/components/ConfirmSheet';
 import { KeoShell } from '@/components/KeoShell';
@@ -71,7 +71,12 @@ function FundBody({ o }: { o: Outing }) {
   if (!fund) {
     return (
       <EmptyState icon={<span className="text-3xl" aria-hidden>💰</span>} title="Chưa có quỹ nhóm"
-        body={`Tạo Quỹ Nhóm để cả hội góp tiền chi tiêu chung trong chuyến (dự kiến ${formatVND(fundTarget(o))}). ${t('fund.transparency')}`}
+        body={(() => {
+          const { bookings, onTrip } = fundBreakdown(o);
+          return `Cả hội góp vào một quỹ chung, dự kiến ${formatVND(fundTarget(o))}` +
+            (bookings ? `: ${formatVND(bookings)} cho các mục đặt qua MoMo + ${formatVND(onTrip)} chi tiêu trong chuyến. Đủ tiền thì thanh toán đặt chỗ bằng quỹ.` : ' cho chi tiêu trong chuyến.') +
+            ` ${t('fund.transparency')}`;
+        })()}
         action={isOrganiser ? (
           <Button loading={creating} onClick={async () => {
             setCreating(true);
@@ -103,6 +108,28 @@ function FundBody({ o }: { o: Outing }) {
           </>
         )}
       </Card>
+      {(() => {
+        const { bookings, onTrip } = fundBreakdown(o);
+        const due = pendingTotal(o);
+        return (
+          <div className="rounded-lg bg-surface p-4 text-caption shadow-card">
+            <div className="flex justify-between"><span className="text-text-2">Đặt chỗ qua MoMo</span><b className="tabular">{formatVND(bookings)}</b></div>
+            <div className="mt-1 flex justify-between"><span className="text-text-2">Chi tiêu trong chuyến (dự kiến)</span><b className="tabular">{formatVND(onTrip)}</b></div>
+            {due > 0 && (
+              <div className="mt-3 border-t border-divider pt-3">
+                {fund.balance >= due ? (
+                  <>
+                    <p className="font-semibold text-success-ink">Quỹ đã đủ {formatVND(due)} để thanh toán {pendingBookings(o).length} mục đặt chỗ.</p>
+                    {isOrganiser && <div className="mt-2"><Button size="md" onClick={() => router.push(`/keo/${o.id}/book`)}>Thanh toán đặt chỗ bằng quỹ</Button></div>}
+                  </>
+                ) : (
+                  <p className="text-warning-ink">Cần thêm {formatVND(due - fund.balance)} để thanh toán đặt chỗ ({formatVND(due)}).</p>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
       <p className="text-caption text-text-2">{t('fund.transparency')}</p>
 
       <div className="grid grid-cols-2 gap-2">
@@ -114,7 +141,7 @@ function FundBody({ o }: { o: Outing }) {
               const r = await remindFund(o.id);
               toast(r.sent ? `Đã nhắc ${r.sent} người` : r.skipped ? 'Bạn vừa nhắc rồi, 12 giờ sau mới nhắc lại được' : 'Mọi người góp đủ rồi');
             }}>{t('cta.remindFund')}</Button>
-            <Button size="md" variant="secondary" onClick={() => router.push(`/keo/${o.id}/${o.status === 'ongoing' ? 'split' : 'book'}`)}>Thanh toán bằng quỹ</Button>
+            {o.status === 'ongoing' && <Button size="md" variant="secondary" onClick={() => router.push(`/keo/${o.id}/split`)}>Trả chi tiêu bằng quỹ</Button>}
           </>
         )}
       </div>
@@ -162,7 +189,8 @@ export default function FundPage() {
     <KeoShell id={id} title="Quỹ nhóm"
       footer={(o) => {
         if (me !== o.organiserId || !o.fundId) return null;
-        if (o.status === 'booked' || o.status === 'funding' || o.status === 'planned') {
+        // Bookings are paid from the fund first; the trip starts once nothing is waiting for payment.
+        if (o.status === 'booked' || (o.status === 'funding' && !pendingBookings(o).length)) {
           return <Button onClick={() => { startOuting(id); toast('Chúc cả nhóm đi chơi vui!', 'success'); }}>Bắt đầu chuyến đi</Button>;
         }
         if (o.status === 'ongoing') {

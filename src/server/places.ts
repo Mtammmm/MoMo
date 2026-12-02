@@ -19,9 +19,14 @@ const CURATED = curated as unknown as { places: Record<string, CuratedPlace[]>; 
 
 /** Hand-picked suggestions for common destinations (works offline). */
 export function curatedPlaces(destination: string): SuggestedPlace[] {
-  const key = Object.keys(CURATED.places).find((k) => k.toLowerCase() === destination.toLowerCase())
-    ?? CURATED.aliases[Object.keys(CURATED.aliases).find((k) => k.toLowerCase() === destination.toLowerCase()) ?? ''];
-  return (key ? CURATED.places[key] : []).map((p) => ({ ...p, kind: 'curated' as const }));
+  // "Đà Nẵng, Việt Nam" / "Kraków, Ba Lan": try the whole name, then each part.
+  for (const name of [destination, ...destination.split(',').map((x) => x.trim())]) {
+    const lower = name.toLowerCase();
+    const key = Object.keys(CURATED.places).find((k) => k.toLowerCase() === lower)
+      ?? CURATED.aliases[Object.keys(CURATED.aliases).find((k) => k.toLowerCase() === lower) ?? ''];
+    if (key) return CURATED.places[key].map((p) => ({ ...p, kind: 'curated' as const }));
+  }
+  return [];
 }
 
 async function api(host: string, params: Record<string, string>) {
@@ -93,7 +98,7 @@ function sightEntries(wikitext: string): string[] {
 export async function suggestPlaces(destination: string, max = 3): Promise<SuggestedPlace[]> {
   const fromList = curatedPlaces(destination);
   if (fromList.length) return fromList.slice(0, max);
-  const en = await englishTitle(destination);
+  const en = await englishTitle(destination.split(',')[0].trim());
   let data;
   try {
     data = await api('en.wikivoyage.org', { action: 'parse', page: en, prop: 'wikitext' });

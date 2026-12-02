@@ -5,8 +5,8 @@ export type VND = number; // integer đồng
 export interface User { id: UserId; name: string; avatarUrl?: string; hasMoMo: boolean; phoneMasked?: string; }
 
 export type OutingStatus =
-  | 'draft' | 'inviting' | 'voting' | 'planned' | 'booked'
-  | 'funding' | 'ongoing' | 'settling' | 'done' | 'cancelled';
+  | 'draft' | 'inviting' | 'voting' | 'planned' | 'funding'
+  | 'booked' | 'ongoing' | 'settling' | 'done' | 'cancelled';
 
 export interface Outing {
   id: string; title: string; organiserId: UserId; memberIds: UserId[];
@@ -42,8 +42,14 @@ export interface ItineraryItem {
   id: string; day: string; start: string; end?: string;
   title: string; category: Category; placeId?: string;
   estCostPerPerson: VND; bookable: boolean; bookingId?: string;
-  /** The MoMo option the organiser picked while planning (booked later on the Đặt chỗ screen). */
+  /** The MoMo option the organiser picked (paid later from the group fund, all at once). */
   optionId?: string;
+  /** Where the estimate comes from: MoMo booking catalog, a reference (internet / travel guide), or a rough estimate. */
+  estSource?: 'momo' | 'ref' | 'estimate';
+  /** Organiser decided not to book this through MoMo. */
+  selfArranged?: boolean;
+  /** Table held at a restaurant ("Nhờ AI đặt bàn"); no money involved. */
+  reservation?: { code: string; partySize: number };
 }
 
 /** Recap buckets (spec K09). Not in the spec's Expense type; optional so the spec shape still fits. */

@@ -5,6 +5,8 @@ import { formatVND } from '@/domain/format';
 import { cx } from '@/lib/util';
 import { Button, CATEGORY_BG, CATEGORY_ICON, StatusPill } from './ui';
 
+export const SOURCE_LABEL = { momo: 'giá MoMo', ref: 'tham khảo', estimate: 'ước tính' } as const;
+
 /** Spec ItineraryItem: default, booked, not-bookable, editing. */
 export function ItineraryItem({ item, editable, editing, onEdit, onSave, onCancel }: {
   item: Item; editable?: boolean; editing?: boolean; onEdit?: () => void;
@@ -40,9 +42,16 @@ export function ItineraryItem({ item, editable, editing, onEdit, onSave, onCance
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-body-strong">{item.title}</span>
-              <span className="block text-caption text-text-2">{item.estCostPerPerson ? `Dự kiến ${formatVND(item.estCostPerPerson)}/người` : 'Chưa có giá dự kiến'}{item.end ? ` · đến ${item.end}` : ''}</span>
+              <span className="block text-caption text-text-2">{item.estCostPerPerson ? `Dự kiến ${formatVND(item.estCostPerPerson)}/người` : 'Chưa có giá dự kiến'}
+                {item.estCostPerPerson > 0 && item.estSource && <span className="text-text-3"> · {SOURCE_LABEL[item.estSource]}</span>}
+                {item.end ? ` · đến ${item.end}` : ''}</span>
               <span className="mt-1.5 flex flex-wrap gap-1.5">
-                {item.bookingId ? <StatusPill kind="booked" /> : item.bookable ? (
+                {item.reservation && <span className="inline-flex h-6 items-center rounded-pill bg-info-soft px-2.5 text-micro text-info-ink">Đã giữ bàn</span>}
+                {item.bookingId ? <StatusPill kind="booked" /> : item.selfArranged ? (
+                  <span className="inline-flex h-6 items-center rounded-pill bg-divider px-2.5 text-micro text-text-2">Tự túc</span>
+                ) : item.bookable && item.optionId ? (
+                  <span className="inline-flex h-6 items-center rounded-pill bg-success-soft px-2.5 text-micro text-success-ink">Đã chọn suất · chờ quỹ</span>
+                ) : item.bookable ? (
                   <span className="inline-flex h-6 items-center rounded-pill bg-primary-soft px-2.5 text-micro text-primary">Đặt được trên MoMo</span>
                 ) : (
                   <span className="inline-flex h-6 items-center rounded-pill bg-divider px-2.5 text-micro text-text-2">Tự túc</span>

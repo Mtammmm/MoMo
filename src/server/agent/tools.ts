@@ -52,7 +52,7 @@ const ACTION_STATUS: Partial<Record<AgentAction['type'], AgentRequest['outing'][
   show_invite: ['draft', 'inviting', 'voting'],
   open_poll: ['draft', 'inviting'],
   suggest_lock: ['voting'],
-  make_cheaper: ['planned', 'booked', 'funding'],
+  make_cheaper: ['planned', 'funding'],
   add_cafe: ['planned'],
   add_expense: ['booked', 'funding', 'ongoing', 'settling'],
 };
@@ -192,8 +192,16 @@ export function makeExecutor(req: AgentRequest) {
     actions.push(a);
     if (a.type === 'update_outing') {
       const missing = missingInfo(confirmed);
+      const known = Object.entries(confirmed).filter(([, v]) => v).map(([k]) => INFO_LABEL[k as keyof typeof INFO_LABEL]);
+      const destinationChanged = Boolean(a.city) && a.city !== req.outing.city && ['inviting', 'voting'].includes(req.outing.status);
+      if (destinationChanged && !missing.length) {
+        return {
+          ok: true,
+          note: `Điểm đến đã đổi. App tự quay lại bước CHỌN PHƯƠNG TIỆN và hiện thẻ lựa chọn ngay sau câu trả lời (bình chọn cũ bị huỷ). Đã biết: ${known.join(', ')} — KHÔNG hỏi lại. Trả lời ngắn: xin lỗi/xác nhận điểm đến mới và mời chọn phương tiện.`,
+        };
+      }
       const next = missing.length
-        ? 'Hỏi người dùng phần còn thiếu.'
+        ? `Hỏi người dùng phần còn thiếu. Đã biết: ${known.join(', ') || 'chưa có gì'} — không hỏi lại phần này.`
         : !isHCM(city)
           ? 'Đã đủ thông tin. Bước tiếp theo là CHỌN PHƯƠNG TIỆN: app tự hiện thẻ lựa chọn ngay sau câu trả lời. Chỉ xác nhận thông tin trong 1–2 câu; KHÔNG gợi ý chỗ chơi, KHÔNG mời vote.'
           : 'Đã đủ thông tin: app sẽ gợi ý chỗ đi chơi và mở bình chọn.';

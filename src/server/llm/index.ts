@@ -1,18 +1,33 @@
 import 'server-only';
 import { GoogleGenAI, FunctionCallingConfigMode, type Content } from '@google/genai';
 
-// Provider adapter (spec 8.5). Agent code only sees runToolLoop(); swap the provider here.
-// The key is read on the server from GEMINI_API_KEY and never sent to the browser.
+// Provider adapter (spec 8.5). Agent code only sees runToolLoop() and webSearch(); providers live here.
+// Keys are read on the server only (OPENROUTER_API_KEY, GEMINI_API_KEY) and never sent to the browser.
 // TODO(open): confirm which model the contest allows.
-// Measured 2026-11-28 with this key: gemini-3.5-flash ≈ 2.5 s per tool call, gemini-3.1-flash-lite ≈ 1.2 s,
-// gemini-3.8-flash timed out or 503 "high demand"; gemini-2.5-* is closed to new keys. Lite is primary for a snappy demo.
+// Free models only by default (the account has no credits). Order: OpenRouter free models → Gemini direct.
+// Measured 2026-12-02 with a Vietnamese tool call: nemotron-3.5-super-vl 0.8 s, nemotron-3-ultra 1.9 s,
+// nemotron-3.5-lightning dropped (invented places); gemma-4 was rate-limited upstream. Free models share a cap of
+// 50 requests/day while the account has under $10 of credits. Set OPENROUTER_MODELS (comma list) to change.
 export const GEMINI_MODELS = [
   process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
   process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash',
 ];
+const OPENROUTER_MODELS = (process.env.OPENROUTER_MODELS ||
+  'nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3-ultra-550b-a55b:free,google/gemma-4-31b-it:free')
+  .split(',').map((m) => m.trim()).filter(Boolean);
+/** The web plugin is billed per search even on free models, so it is off unless OPENROUTER_WEB=1. */
+const OPENROUTER_WEB = process.env.OPENROUTER_WEB === '1';
+
+type Provider = { kind: 'openrouter' | 'gemini'; model: string };
+function providers(): Provider[] {
+  const out: Provider[] = [];
+  if (process.env.OPENROUTER_API_KEY) out.push(...OPENROUTER_MODELS.map((model) => ({ kind: 'openrouter' as const, model })));
+  if (process.env.GEMINI_API_KEY) out.push(...GEMINI_MODELS.map((model) => ({ kind: 'gemini' as const, model })));
+  return out;
+}
 const CALL_TIMEOUT_MS = 12_000;
 const TURN_BUDGET_MS = 30_000; // room for one web search
-const SEARCH_TIMEOUT_MS = 15_000;
+const SEARCH_TIMEOUT_MS = 20_000;
 const COOLDOWN_MS = 30_000;
 
 export class LlmUnavailable extends Error {}
@@ -49,28 +64,115 @@ function isUnavailable(e: unknown): boolean {
   const status = (e as { status?: number }).status;
   const msg = (e as Error)?.message ?? '';
   return (e as Error)?.name === 'AbortError' || (e as Error)?.name === 'TimeoutError' || /aborted|timed? ?out/i.test(msg)
-    || status === 401 || status === 403 || status === 404 || status === 429 || (status ?? 0) >= 500;
+    || status === 401 || status === 402 || status === 403 || status === 404 || status === 429 || (status ?? 0) >= 500;
 }
 
 /** Model ↔ tools loop: call the model, run the tool calls it asks for, feed results back, until it answers in text. */
 export async function runToolLoop(input: ToolLoopInput): Promise<{ text: string; model: string }> {
   const deadline = Date.now() + TURN_BUDGET_MS;
-  let lastError: unknown = new Error('no model available');
-  for (const model of GEMINI_MODELS) {
-    if ((coolingUntil.get(model) ?? 0) > Date.now()) continue;
+  let lastError: unknown = new Error('no model configured (set OPENROUTER_API_KEY or GEMINI_API_KEY)');
+  for (const p of providers()) {
+    const id = `${p.kind}:${p.model}`;
+    if ((coolingUntil.get(id) ?? 0) > Date.now()) continue;
     if (Date.now() > deadline - 3_000) break;
     try {
-      return await loopWith(model, input, deadline);
+      return p.kind === 'openrouter' ? await loopWithOpenRouter(p.model, input, deadline) : await loopWith(p.model, input, deadline);
     } catch (e) {
       if (!isUnavailable(e)) throw e;
       lastError = e;
-      // Quota/server errors: skip this model for 30 s. Timeouts: only 10 s, they are often one-off.
+      // Quota/credit/server errors: skip this model for 30 s. Timeouts: only 10 s, they are often one-off.
       const status = (e as { status?: number }).status;
-      coolingUntil.set(model, Date.now() + (status ? COOLDOWN_MS : 10_000));
-      console.warn(`[llm] ${model} unavailable:`, ((e as Error).message ?? '').slice(0, 120));
+      coolingUntil.set(id, Date.now() + (status ? COOLDOWN_MS : 10_000));
+      console.warn(`[llm] ${id} unavailable:`, ((e as Error).message ?? '').slice(0, 140));
     }
   }
-  throw new LlmUnavailable(`No Gemini model answered: ${((lastError as Error).message ?? '').slice(0, 160)}`);
+  throw new LlmUnavailable(`No model answered: ${((lastError as Error).message ?? '').slice(0, 160)}`);
+}
+
+// ---------- OpenRouter (OpenAI-compatible chat completions) ----------
+
+type OrMessage = { role: 'system' | 'user' | 'assistant' | 'tool'; content: string | null; tool_calls?: OrToolCall[]; tool_call_id?: string; [k: string]: unknown };
+type OrToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
+
+async function openRouter(body: Record<string, unknown>, timeoutMs: number) {
+  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, 'Content-Type': 'application/json', 'X-Title': 'Len Keo prototype' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(Math.max(2_000, timeoutMs)),
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: { code?: number; message?: string }; choices?: { message: OrMessage; finish_reason?: string }[]; usage?: { cost?: number } };
+  const status = !res.ok ? res.status : data.error ? Number(data.error.code) || 502 : 0;
+  if (status) throw Object.assign(new Error(`OpenRouter ${status}: ${(data.error?.message ?? '').slice(0, 160)}`), { status });
+  return data;
+}
+
+async function loopWithOpenRouter(model: string, { system, history, message, tools, execute, maxRounds = 5 }: ToolLoopInput, deadline: number) {
+  const messages: OrMessage[] = [
+    { role: 'system', content: system },
+    ...history.map((h): OrMessage => ({ role: h.role === 'user' ? 'user' : 'assistant', content: h.text })),
+    { role: 'user', content: message },
+  ];
+  const orTools = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+  const call = (allowTools: boolean) =>
+    openRouter({
+      model,
+      messages,
+      tools: orTools,
+      tool_choice: allowTools ? 'auto' : 'none',
+      temperature: 0.4,
+      max_tokens: 1200,
+      reasoning: { enabled: false }, // fast replies; the app does the reasoning-heavy parts in code
+    }, Math.min(CALL_TIMEOUT_MS, deadline - Date.now()));
+
+  for (let round = 0; round < maxRounds; round++) {
+    const t0 = Date.now();
+    const res = await call(round < maxRounds - 1);
+    const msg = res.choices?.[0]?.message;
+    const calls = msg?.tool_calls ?? [];
+    console.info(`[llm] ${model} round ${round} ${Date.now() - t0}ms calls=${calls.map((c) => c.function.name).join(',') || '-'} cost=${res.usage?.cost ?? '?'}`);
+    const text = (msg?.content ?? '').trim();
+    if (!calls.length) {
+      if (text) return { text, model };
+      break;
+    }
+    messages.push({ ...msg!, role: 'assistant', content: msg?.content ?? null });
+    for (const c of calls) {
+      let args: Record<string, unknown> = {};
+      try { args = JSON.parse(c.function.arguments || '{}'); } catch { /* bad JSON → empty args, the tool reports the error */ }
+      const output = await execute(c.function.name, args);
+      messages.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(output) });
+    }
+  }
+  const final = await call(false);
+  return { text: (final.choices?.[0]?.message?.content ?? '').trim(), model };
+}
+
+/** Web search through OpenRouter's web plugin (paid: about $0.02 per search). */
+async function openRouterSearch(query: string): Promise<{ summary: string; sources: WebSource[] }> {
+  const t0 = Date.now();
+  const data = await openRouter({
+    model: OPENROUTER_MODELS[0],
+    plugins: [{ id: 'web', max_results: 3 }],
+    reasoning: { enabled: false },
+    max_tokens: 900,
+    messages: [{
+      role: 'user',
+      content: 'Tra cứu trên internet rồi tóm tắt bằng tiếng Việt, tối đa 8 gạch đầu dòng ngắn. ' +
+        'Nếu có giá, ghi giá gốc kèm đơn vị và quy đổi VND ước tính (ghi "khoảng"). Không bịa nếu không tìm thấy.\n\n' +
+        `Câu hỏi: ${query}`,
+    }],
+  }, SEARCH_TIMEOUT_MS);
+  const msg = data.choices?.[0]?.message as (OrMessage & { annotations?: { type: string; url_citation?: { url: string; title?: string } }[] }) | undefined;
+  const sources: WebSource[] = [];
+  for (const a of msg?.annotations ?? []) {
+    const u = a.url_citation;
+    if (a.type === 'url_citation' && u?.url && !sources.some((x) => x.url === u.url)) sources.push({ title: u.title || new URL(u.url).hostname, url: u.url });
+  }
+  const summary = (msg?.content ?? '').trim();
+  console.info(`[llm] web_search via openrouter ${Date.now() - t0}ms sources=${sources.length} cost=${data.usage?.cost ?? '?'}`);
+  if (!summary) throw Object.assign(new Error('empty search answer'), { status: 502 });
+  return { summary: summary.slice(0, 4000), sources: sources.slice(0, 5) };
 }
 
 async function loopWith(model: string, { system, history, message, tools, execute, maxRounds = 5 }: ToolLoopInput, deadline: number) {
@@ -139,7 +241,15 @@ export interface WebSource { title: string; url: string; }
  * so it works on models that cannot mix Search with function calling. Returns a short summary + sources.
  */
 export async function webSearch(query: string): Promise<{ summary: string; sources: WebSource[] }> {
+  if (process.env.OPENROUTER_API_KEY && OPENROUTER_WEB) {
+    try {
+      return await openRouterSearch(query);
+    } catch (e) {
+      console.warn('[llm] OpenRouter search unavailable:', ((e as Error).message ?? '').slice(0, 100));
+    }
+  }
   try {
+    if (!process.env.GEMINI_API_KEY) throw new Error('no Gemini key');
     return await googleSearch(query);
   } catch (e) {
     // Free Gemini keys often have no Google Search quota (429). Fall back to Wikipedia / Wikivoyage.
@@ -191,7 +301,7 @@ async function googleSearch(query: string): Promise<{ summary: string; sources: 
   const ai = gemini();
   let lastError: unknown;
   for (const model of GEMINI_MODELS) {
-    if ((coolingUntil.get(model) ?? 0) > Date.now()) continue;
+    if ((coolingUntil.get(`gemini:${model}`) ?? 0) > Date.now()) continue;
     try {
       const t0 = Date.now();
       const res = await ai.models.generateContent({
@@ -217,7 +327,7 @@ async function googleSearch(query: string): Promise<{ summary: string; sources: 
     } catch (e) {
       if (!isUnavailable(e)) throw e;
       lastError = e;
-      coolingUntil.set(model, Date.now() + COOLDOWN_MS);
+      coolingUntil.set(`gemini:${model}`, Date.now() + COOLDOWN_MS);
     }
   }
   throw new LlmUnavailable(`web search failed: ${((lastError as Error)?.message ?? '').slice(0, 120)}`);

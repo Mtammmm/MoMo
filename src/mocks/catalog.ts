@@ -30,9 +30,11 @@ const REGION_FLIGHT: [RegExp, number][] = [
 ];
 const LONG_HAUL = 19_500_000; // Europe, Americas, …
 
-/** One-way coach fare per person (mock). Đà Lạt coaches come from booking.json. */
+/** One-way coach fare per person from TP.HCM (mock). Đà Lạt also has the operators in booking.json. */
 const BUS: Record<string, number> = {
-  'vũng tàu': 180_000, 'nha trang': 350_000, 'phan thiết': 200_000, 'mũi né': 220_000, 'cần thơ': 170_000, 'hội an': 650_000, 'đà nẵng': 650_000,
+  'đà lạt': 300_000, 'vũng tàu': 180_000, 'nha trang': 350_000, 'phan thiết': 200_000, 'mũi né': 220_000, 'phan rang': 250_000,
+  'cần thơ': 170_000, 'châu đốc': 230_000, 'bến tre': 110_000, 'buôn ma thuột': 300_000, 'quy nhơn': 450_000,
+  'hội an': 650_000, 'đà nẵng': 650_000, 'huế': 750_000, 'hà nội': 1_100_000, 'phú quốc': 380_000,
 };
 /** One-way train fare per person (mock). */
 const TRAIN: Record<string, number> = {
@@ -53,14 +55,27 @@ function flightOptions(city: string): BookingOptionRecord[] {
   }));
 }
 
+const BUS_OPERATORS: [string, string, number][] = [
+  ['Phương Trang · giường nằm', '06:00', 1],
+  ['Kumho Samco · giường nằm', '22:00', 0.92],
+  ['Thành Bưởi · limousine 22 phòng', '07:00', 1.25],
+  ['Limousine 9 chỗ · đón tận nhà', '08:30', 1.45],
+  ['Giường nằm cabin đôi (VIP)', '21:30', 1.7],
+];
+
 function busOptions(city: string): BookingOptionRecord[] {
   const price = BUS[key(city)];
-  if (!price) return STATIC.filter((o) => o.category === 'bus' && o.city === city);
-  return [['Phương Trang · giường nằm', '06:00', 1], ['Limousine 9 chỗ', '07:30', 1.4]].map(([name, time, k], i) => ({
-    id: `bus-${slug(city)}-${i + 1}`, category: 'bus' as Category, city,
-    title: `${name} · TP.HCM → ${short(city)}`, time: time as string,
-    pricePerPerson: round10k(price * (k as number)), seatsLeft: 12 + i * 4, imageUrl: '',
-  }));
+  if (!price) return [];
+  // Hand-written operators (booking.json) first, then generated ones they do not cover.
+  const fixed = STATIC.filter((o) => o.category === 'bus' && o.city.toLowerCase() === key(city));
+  const generated = BUS_OPERATORS
+    .filter(([name]) => !fixed.some((f) => f.title.split(' · ')[0] === name.split(' · ')[0]))
+    .map(([name, time, k], i) => ({
+      id: `bus-${slug(city)}-${i + 1}`, category: 'bus' as Category, city,
+      title: `${name} · TP.HCM → ${short(city)}${key(city) === 'phú quốc' ? ' (kèm tàu cao tốc)' : ''}`, time,
+      pricePerPerson: round10k(price * k), seatsLeft: 8 + i * 3, imageUrl: '',
+    }));
+  return [...fixed.map((o) => ({ ...o, city, title: o.title.includes('→') ? o.title : `${o.title} · TP.HCM → ${short(city)}` })), ...generated];
 }
 
 function trainOptions(city: string): BookingOptionRecord[] {
@@ -97,6 +112,11 @@ function hotelOptions(city: string, nights: number): BookingOptionRecord[] {
   }));
 }
 
+/** Vietnamese destinations (where MoMo partner restaurants could take table bookings). */
+export function isDomestic(city: string): boolean {
+  return isHCM(city) || nightlyBase(city) === 300_000;
+}
+
 /** All options MoMo could book for this category + city (mock). `nights` only matters for hotels. */
 export function catalog(category: Category, city: string, nights = 2): BookingOptionRecord[] {
   switch (category) {
@@ -104,14 +124,18 @@ export function catalog(category: Category, city: string, nights = 2): BookingOp
     case 'bus': return busOptions(city);
     case 'train': return trainOptions(city);
     case 'hotel': return hotelOptions(city, nights);
-    default: return STATIC.filter((o) => o.category === category && o.city === city);
+    default: return STATIC.filter((o) => o.category === category && o.city.toLowerCase() === key(city));
   }
 }
 
-/** Ways to get there that MoMo sells, cheapest per mode first. */
+/** Ways to get there that MoMo sells: coaches, then trains, then flights (cheapest first within each). */
 export function transportOptions(city: string): BookingOptionRecord[] {
-  const modes = [catalog('bus', city), catalog('train', city), catalog('flight', city)].filter((m) => m.length);
-  return modes.flatMap((m) => [...m].sort((a, b) => a.pricePerPerson - b.pricePerPerson).slice(0, modes.length > 1 ? 2 : 3));
+  const byPrice = (xs: BookingOptionRecord[]) => [...xs].sort((a, b) => a.pricePerPerson - b.pricePerPerson);
+  return [
+    ...byPrice(catalog('bus', city)).slice(0, 5),
+    ...byPrice(catalog('train', city)).slice(0, 2),
+    ...byPrice(catalog('flight', city)).slice(0, 3),
+  ];
 }
 
 /** True when a MoMo service can actually book this kind of item in this city. */

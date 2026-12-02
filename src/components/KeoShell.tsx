@@ -12,8 +12,8 @@ const TABS = [
   { path: '', label: 'Trò chuyện' },
   { path: 'vote', label: 'Bình chọn' },
   { path: 'plan', label: 'Lịch trình' },
-  { path: 'book', label: 'Đặt chỗ' },
   { path: 'fund', label: 'Quỹ' },
+  { path: 'book', label: 'Đặt chỗ' },
   { path: 'split', label: 'Chia tiền' },
   { path: 'recap', label: 'Tổng kết' },
 ];

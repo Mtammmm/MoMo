@@ -104,7 +104,7 @@ function SplitBody({ o }: { o: Outing }) {
   const [sendOpen, setSendOpen] = useState(false);
   const [payId, setPayId] = useState<string | null>(null);
 
-  if (!atLeast(o, 'booked') && !(o.status === 'planned' && o.expenses.length)) {
+  if (!atLeast(o, 'funding') && !(o.status === 'planned' && o.expenses.length)) {
     return <EmptyState title="Chưa có gì để chia" body="Sau khi đặt chỗ và đi chơi, các khoản chi sẽ được chia ở đây."
       action={<ButtonLink href={`/keo/${o.id}/plan`}>Xem lịch trình</ButtonLink>} />;
   }
